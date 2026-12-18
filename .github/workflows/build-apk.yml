@@ -77,8 +77,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            TAG="v0.1"
-            TITLE="Speakly v0.1"
+            TAG="v0.2"
+            TITLE="Speakly v0.2"
           else
             TAG="${GITHUB_REF_NAME}"
             TITLE="Speakly ${GITHUB_REF_NAME}"
@@ -88,6 +88,6 @@ jobs:
           else
             gh release create "$TAG" dist/speakly.apk \
               --title "$TITLE" \
-              --notes "Speakly MVP: Arabic voice conversation partner for learning English. Download speakly.apk and install it on Android 7.0+." \
+              --notes "Speakly v0.2: Arabic voice conversation partner for learning English. New: natural on-device Kokoro voice (download inside the app) and accuracy-first corrections. Android 9+ (arm64 recommended)." \
               --latest
           fi
