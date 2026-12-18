@@ -2,6 +2,7 @@ package com.speakly.app.ui.summary
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,13 +16,19 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.speakly.app.data.SessionRecord
+import com.speakly.app.data.AppRepository
+import com.speakly.app.data.MistakeNote
 import com.speakly.app.domain.ProgressCalculator
 import com.speakly.app.ui.components.LtrText
 import com.speakly.app.ui.components.SectionCard
@@ -30,11 +37,15 @@ import com.speakly.app.ui.components.formatDay
 
 @Composable
 fun SessionSummaryScreen(
-    record: SessionRecord,
+    record: com.speakly.app.data.SessionRecord,
+    repo: AppRepository,
     fromChat: Boolean,
     onHome: () -> Unit,
     onNewChat: () -> Unit
 ) {
+    var session by remember(record.id) { mutableStateOf(record) }
+    var notesFeedback by remember(record.id) { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -52,12 +63,12 @@ fun SessionSummaryScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = formatDay(record.startedAt),
+                text = formatDay(session.startedAt),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "• ${record.mode.labelAr}",
+                text = "• ${session.mode.labelAr}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -65,17 +76,17 @@ fun SessionSummaryScreen(
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
-                value = "${ProgressCalculator.msToMinutes(record.speakingMs)}",
+                value = "${ProgressCalculator.msToMinutes(session.speakingMs)}",
                 label = "دقيقة كلام",
                 modifier = Modifier.weight(1f)
             )
             StatCard(
-                value = "${record.turns}",
+                value = "${session.turns}",
                 label = "ردودك",
                 modifier = Modifier.weight(1f)
             )
             StatCard(
-                value = "${ProgressCalculator.msToMinutes(record.endedAt - record.startedAt)}",
+                value = "${ProgressCalculator.msToMinutes(session.endedAt - session.startedAt)}",
                 label = "مدة الجلسة",
                 modifier = Modifier.weight(1f)
             )
@@ -84,14 +95,14 @@ fun SessionSummaryScreen(
         SectionCard {
             Text("الملخص", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(6.dp))
-            Text(record.summaryAr, style = MaterialTheme.typography.bodyLarge)
+            Text(session.summaryAr, style = MaterialTheme.typography.bodyLarge)
         }
 
-        if (record.strengthsAr.isNotEmpty()) {
+        if (session.strengthsAr.isNotEmpty()) {
             SectionCard {
                 Text("حاجات عملتها حلو 👏", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
-                record.strengthsAr.forEach { strength ->
+                session.strengthsAr.forEach { strength ->
                     Text(
                         text = "• $strength",
                         style = MaterialTheme.typography.bodyLarge,
@@ -101,28 +112,77 @@ fun SessionSummaryScreen(
             }
         }
 
-        if (record.notes.isNotEmpty()) {
+        if (session.notes.isNotEmpty()) {
             SectionCard {
                 Text("ملاحظات بلطف", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "لو أي ملاحظة دي غلط لأن الكلام اتّفهم غلط، اضغط «ده مش كلامي» وهنشيلها فورًا.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(6.dp))
-                record.notes.forEach { note ->
-                    Column(Modifier.padding(vertical = 4.dp)) {
+                session.notes.forEach { note ->
+                    Column(Modifier.padding(vertical = 6.dp)) {
                         Text(
                             text = note.titleAr,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.secondary
                         )
+                        if (note.said.isNotBlank()) {
+                            Text(
+                                text = "اللي اتسمع منك:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LtrText(
+                                text = note.said,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        if (note.better.isNotBlank()) {
+                            Text(
+                                text = "الأصح:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LtrText(
+                                text = note.better,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Text(
                             text = note.noteAr,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        TextButton(
+                            onClick = {
+                                val updated = repo.dismissNote(session.id, note)
+                                if (updated != null) {
+                                    session = updated
+                                    notesFeedback = "تمام، شيلنا الملاحظة دي. مش هتتحسب في أخطائك ولا هترجع تاني."
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+                        ) {
+                            Text("الفهم غلط / ده مش كلامي")
+                        }
                     }
+                }
+                notesFeedback?.let { text ->
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }
 
-        if (record.newWords.isNotEmpty()) {
+        if (session.newWords.isNotEmpty()) {
             SectionCard {
                 Text("كلمات جديدة (Live Words)", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
@@ -132,7 +192,7 @@ fun SessionSummaryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
-                record.newWords.forEach { word ->
+                session.newWords.forEach { word ->
                     Column(Modifier.padding(bottom = 10.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
                             LtrText(
@@ -160,11 +220,11 @@ fun SessionSummaryScreen(
             }
         }
 
-        if (record.nextFocusAr.isNotBlank()) {
+        if (session.nextFocusAr.isNotBlank()) {
             SectionCard {
                 Text("الخطوة الجاية", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
-                Text(record.nextFocusAr, style = MaterialTheme.typography.bodyLarge)
+                Text(session.nextFocusAr, style = MaterialTheme.typography.bodyLarge)
             }
         }
 
