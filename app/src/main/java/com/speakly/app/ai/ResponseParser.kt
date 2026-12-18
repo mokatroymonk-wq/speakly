@@ -6,6 +6,7 @@ import com.speakly.app.data.LiveWord
 import com.speakly.app.data.MistakeNote
 import com.speakly.app.data.SessionMode
 import com.speakly.app.data.SessionRecord
+import com.speakly.app.domain.CorrectionGuard
 import com.speakly.app.domain.GeminiErrorKind
 import com.speakly.app.domain.LiveWords
 import com.speakly.app.domain.MistakeTags
@@ -25,7 +26,8 @@ data class ChatReply(
     val correctionNoteAr: String = "",
     val mistakeTag: String = MistakeTags.NONE,
     val newWords: List<NewWord> = emptyList(),
-    val retryExpected: Boolean = false
+    val retryExpected: Boolean = false,
+    val correctionCertain: Boolean = false
 )
 
 data class SessionSummary(
@@ -48,14 +50,20 @@ object ResponseParser {
         val obj = GeminiClient.extractJsonObject(raw)
         val reply = obj.optString("reply", "").trim()
         if (reply.isEmpty()) throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
+        val rawCorrection = obj.optString("correction", "").trim()
+        val rawNote = obj.optString("correction_note_ar", "").trim()
+        val rawTag = MistakeTags.normalize(obj.optString("mistake_tag", MistakeTags.NONE))
+        // Accuracy guard: a correction is kept only when the model declares it is 100% certain.
+        val certain = CorrectionGuard.acceptChatCorrection(rawCorrection, obj.optBoolean("correction_certain", false))
         return ChatReply(
             reply = reply,
             arabicHint = obj.optString("arabic_hint", "").trim(),
-            correction = obj.optString("correction", "").trim(),
-            correctionNoteAr = obj.optString("correction_note_ar", "").trim(),
-            mistakeTag = MistakeTags.normalize(obj.optString("mistake_tag", MistakeTags.NONE)),
+            correction = if (certain) rawCorrection else "",
+            correctionNoteAr = if (certain) rawNote else "",
+            mistakeTag = if (certain) rawTag else MistakeTags.NONE,
             newWords = parseNewWords(obj.optJSONArray("new_words")),
-            retryExpected = obj.optBoolean("retry_expected", false)
+            retryExpected = certain && obj.optBoolean("retry_expected", false),
+            correctionCertain = certain
         )
     }
 
@@ -105,6 +113,7 @@ object ResponseParser {
         return result.distinctBy { it.word.lowercase() }.take(5)
     }
 
+    /** Only certain notes are kept. A note without "certain": true is dropped (accuracy first). */
     private fun parseNotes(array: JSONArray?): List<MistakeNote> {
         if (array == null) return emptyList()
         val result = ArrayList<MistakeNote>()
@@ -112,11 +121,21 @@ object ResponseParser {
             val item = array.optJSONObject(i) ?: continue
             val note = item.optString("note_ar", "").trim()
             if (note.isEmpty()) continue
+            if (!item.optBoolean("certain", false)) continue
             val tag = MistakeTags.normalize(item.optString("tag", "other"))
+            if (tag == MistakeTags.NONE) continue
             val title = item.optString("title_ar", "").trim().ifEmpty { MistakeTags.titleFor(tag) }
-            result.add(MistakeNote(tag = tag, titleAr = title, noteAr = note))
+            result.add(
+                MistakeNote(
+                    tag = tag,
+                    titleAr = title,
+                    noteAr = note,
+                    said = item.optString("said", "").trim(),
+                    better = item.optString("better", "").trim()
+                )
+            )
         }
-        return result.distinctBy { it.tag + "|" + it.noteAr }.take(4)
+        return result.distinctBy { it.tag + "|" + it.said + "|" + it.noteAr }.take(4)
     }
 
     private fun parseStringList(array: JSONArray?): List<String> {
