@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,12 +60,17 @@ import com.speakly.app.data.SelfLevel
 import com.speakly.app.data.UserProfile
 import com.speakly.app.domain.ErrorMessages
 import com.speakly.app.domain.PlacementTest
+import com.speakly.app.domain.SpeechConfidence
 import com.speakly.app.speech.SpeechRecognizerManager
+import com.speakly.app.speech.TtsManager
 import com.speakly.app.ui.components.LtrText
 import com.speakly.app.ui.components.SectionCard
 import kotlinx.coroutines.launch
 
 private enum class OnboardingStep { WELCOME, SELF_LEVEL, PLACEMENT_INTRO, PLACEMENT_TEST, EVALUATING, RESULT }
+
+/** Short spoken encouragements after each placement answer. */
+private val encouragements = listOf("Great job!", "Nice!", "Good answer!", "Well done!", "Perfect!")
 
 @Composable
 fun OnboardingScreen(
@@ -74,8 +81,13 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recognizer = remember { SpeechRecognizerManager(context) }
+    val tts = remember { TtsManager(context) }
     DisposableEffect(Unit) {
-        onDispose { recognizer.destroy() }
+        tts.init()
+        onDispose {
+            tts.shutdown()
+            recognizer.destroy()
+        }
     }
 
     var step by remember { mutableStateOf(OnboardingStep.WELCOME) }
@@ -90,10 +102,24 @@ fun OnboardingScreen(
     var hasKey by remember { mutableStateOf(repo.hasApiKey()) }
 
     fun startListening() {
+        tts.stop()
         micNotice = null
         partial = ""
         listening = true
         recognizer.start(repo.loadSettings().accent)
+    }
+
+    fun speakEnglish(text: String, onDone: () -> Unit = {}) {
+        val settings = repo.loadSettings()
+        tts.speak(
+            text = text,
+            accent = settings.accent,
+            gender = settings.voiceGender,
+            rate = settings.speechRate,
+            onDone = onDone,
+            onUnavailable = { onDone() },
+            onFallback = { onDone() }
+        )
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -121,11 +147,24 @@ fun OnboardingScreen(
 
     SideEffect {
         recognizer.onPartial = { text -> partial = text }
-        recognizer.onResult = { text ->
+        recognizer.onResult = { result ->
             listening = false
             partial = ""
-            micNotice = null
-            answers = answers.toMutableList().also { if (index in it.indices) it[index] = text }
+            // Unclear speech is never accepted or evaluated: ask the learner to repeat.
+            val assessment = SpeechConfidence.assess(
+                text = result.text,
+                confidence = result.confidence,
+                alternatives = result.alternatives,
+                fromVoice = true,
+                firstSession = false
+            )
+            if (assessment.unclear) {
+                micNotice = ErrorMessages.SPEECH_UNCLEAR
+            } else {
+                micNotice = null
+                answers = answers.toMutableList().also { if (index in it.indices) it[index] = result.text }
+                speakEnglish(encouragements[index % encouragements.size])
+            }
         }
         recognizer.onFailure = { failure ->
             listening = false
@@ -134,8 +173,16 @@ fun OnboardingScreen(
         }
     }
 
+    // Read each placement question out loud (Kokoro when available, Android TTS otherwise).
+    LaunchedEffect(step, index) {
+        if (step == OnboardingStep.PLACEMENT_TEST && answers[index].isBlank()) {
+            speakEnglish(PlacementTest.questions[index].promptEn)
+        }
+    }
+
     fun finishEvaluation() {
         recognizer.cancel()
+        tts.stop()
         listening = false
         micNotice = null
         step = OnboardingStep.EVALUATING
@@ -297,7 +344,13 @@ fun OnboardingScreen(
                         text = question.promptEn,
                         style = MaterialTheme.typography.titleLarge
                     )
-                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { speakEnglish(question.promptEn) },
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+                    ) {
+                        Text("🔊 اسمع السؤال تاني")
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = question.promptAr,
                         style = MaterialTheme.typography.bodyLarge,
@@ -394,6 +447,7 @@ fun OnboardingScreen(
                             onClick = {
                                 listening = false
                                 recognizer.cancel()
+                                tts.stop()
                                 micNotice = null
                                 partial = ""
                                 if (index == PlacementTest.questions.lastIndex) {
@@ -416,6 +470,7 @@ fun OnboardingScreen(
                                 } else {
                                     listening = false
                                     recognizer.cancel()
+                                    tts.stop()
                                     micNotice = null
                                     partial = ""
                                     index++
