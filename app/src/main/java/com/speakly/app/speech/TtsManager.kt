@@ -9,10 +9,19 @@ import com.speakly.app.data.Accent
 import com.speakly.app.data.VoiceGender
 import java.util.Locale
 
-/** Wraps Android TextToSpeech: picks a voice for the chosen accent and gender, and speaks. */
+enum class KokoroFallback { NOT_DOWNLOADED, UNSUPPORTED, FAILED }
+
+/**
+ * The app voice. Kokoro (on-device neural voice) is the main voice.
+ * Android TextToSpeech is the automatic fallback when the Kokoro model is missing
+ * or cannot run on this device.
+ */
 class TtsManager(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val kokoro = KokoroTts(appContext)
+
+    // Android TextToSpeech state (fallback voice).
     private var tts: TextToSpeech? = null
     private var ready = false
     private var failed = false
@@ -25,6 +34,7 @@ class TtsManager(context: Context) {
         onReadyCallback = onReady
         if (tts != null) {
             if (ready) onReady?.invoke()
+            kokoro.prewarm()
             return
         }
         tts = TextToSpeech(appContext) { status ->
@@ -54,10 +64,15 @@ class TtsManager(context: Context) {
                 action?.invoke()
             }
         }
+        kokoro.prewarm()
     }
 
     fun isReady(): Boolean = ready
 
+    /** True when the Kokoro neural voice is loaded and ready. */
+    fun isKokoroReady(): Boolean = kokoro.isReady()
+
+    /** Android TTS voices, used for the fallback voice check in settings. */
     fun availableVoices(): List<VoiceInfo> {
         val engine = tts ?: return emptyList()
         if (!ready) return emptyList()
@@ -71,7 +86,51 @@ class TtsManager(context: Context) {
     fun hasExactMatch(accent: Accent, gender: VoiceGender): Boolean =
         VoiceSelector.hasExactMatch(availableVoices(), accent, gender)
 
+    /**
+     * Speaks [text] with Kokoro when the model is on the device, otherwise with Android TTS.
+     * [onFallback] runs on the main thread when the app has to use the Android voice instead of Kokoro.
+     */
     fun speak(
+        text: String,
+        accent: Accent,
+        gender: VoiceGender,
+        rate: Float,
+        onDone: () -> Unit,
+        onUnavailable: () -> Unit,
+        onFallback: ((KokoroFallback) -> Unit)? = null
+    ) {
+        if (text.isBlank()) {
+            onDone()
+            return
+        }
+        if (!KokoroModel.isDeviceSupported()) {
+            onFallback?.invoke(KokoroFallback.UNSUPPORTED)
+            speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+            return
+        }
+        if (!KokoroModel.isInstalled(appContext)) {
+            onFallback?.invoke(KokoroFallback.NOT_DOWNLOADED)
+            speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+            return
+        }
+        // Kokoro is the primary voice.
+        stopAndroid()
+        currentDone = null
+        currentUnavailable = null
+        pending = null
+        kokoro.speak(
+            text = text,
+            voiceId = KokoroVoices.pick(accent, gender).id,
+            rate = rate,
+            onDone = onDone,
+            onFallback = {
+                onFallback?.invoke(KokoroFallback.FAILED)
+                speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+            }
+        )
+    }
+
+    private fun speakAndroid(
         text: String,
         accent: Accent,
         gender: VoiceGender,
@@ -86,7 +145,8 @@ class TtsManager(context: Context) {
         val engine = tts
         if (engine == null || (!ready && !failed)) {
             // TTS is still starting. Speak as soon as it is ready.
-            pending = { speak(text, accent, gender, rate, onDone, onUnavailable) }
+            pending = { speakAndroid(text, accent, gender, rate, onDone, onUnavailable) }
+            if (engine == null) init()
             return
         }
         if (!ready) {
@@ -119,17 +179,13 @@ class TtsManager(context: Context) {
     }
 
     fun stop() {
-        currentDone = null
-        currentUnavailable = null
-        pending = null
-        try {
-            tts?.stop()
-        } catch (_: Exception) {
-        }
+        kokoro.stop()
+        stopAndroid()
     }
 
     fun shutdown() {
-        stop()
+        kokoro.shutdown()
+        stopAndroid()
         try {
             tts?.shutdown()
         } catch (_: Exception) {
@@ -137,6 +193,17 @@ class TtsManager(context: Context) {
         tts = null
         ready = false
         failed = false
+        onReadyCallback = null
+    }
+
+    private fun stopAndroid() {
+        currentDone = null
+        currentUnavailable = null
+        pending = null
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+        }
     }
 
     private fun finishCurrent() {
