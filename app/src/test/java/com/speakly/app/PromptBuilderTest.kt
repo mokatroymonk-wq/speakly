@@ -34,7 +34,7 @@ class PromptBuilderTest {
             turns = 3,
             summaryAr = summary,
             strengthsAr = emptyList(),
-            notes = tags.map { MistakeNote(it, it, "note") },
+            notes = tags.map { MistakeNote(it, it, "note", said = "said", better = "better") },
             newWords = emptyList(),
             nextFocusAr = "",
             transcript = emptyList()
@@ -50,6 +50,12 @@ class PromptBuilderTest {
         assertTrue(prompt.contains("No review words are due today."))
         assertTrue(prompt.contains("responseMimeType") || prompt.contains("\"reply\""))
         assertTrue(prompt.contains("past_tense"))
+        // Accuracy-first rules are part of every chat prompt.
+        assertTrue(prompt.contains("ACCURACY FIRST"))
+        assertTrue(prompt.contains("NEVER invent a correction"))
+        assertTrue(prompt.contains("NEVER judge real pronunciation from the text"))
+        assertTrue(prompt.contains("\"correction_certain\""))
+        assertTrue(prompt.contains("speech-to-text"))
     }
 
     @Test
@@ -101,6 +107,36 @@ class PromptBuilderTest {
         assertTrue(prompt.contains("Speakly: How are you today?"))
         assertTrue(prompt.contains("summary_ar"))
         assertTrue(prompt.contains("next_focus_ar"))
+    }
+
+    @Test
+    fun `summary prompt asks for certain notes and lists dismissed lines`() {
+        val transcript = listOf(
+            ChatTurn("model", "How are you today?"),
+            ChatTurn("user", "I go to market yesterday")
+        )
+        val prompt = PromptBuilder.summaryPrompt(
+            SessionMode.NORMAL,
+            profile,
+            transcript,
+            dismissedLines = listOf("I go to market yesterday")
+        )
+        assertTrue(prompt.contains("ACCURACY FIRST"))
+        assertTrue(prompt.contains("NEVER invent corrections"))
+        assertTrue(prompt.contains("certain (true only when you are 100% sure"))
+        assertTrue(prompt.contains("said (the learner's exact sentence"))
+        assertTrue(prompt.contains("NOT what he said"))
+        assertTrue(prompt.contains("Never tell the learner he pronounced a word wrong"))
+        assertTrue(prompt.contains("- \"I go to market yesterday\""))
+    }
+
+    @Test
+    fun `placement prompt tells the model to ignore unclear or garbled answers`() {
+        val answers = PlacementTest.questions.mapIndexed { i, q -> q to if (i == 1) "" else "answer $i" }
+        val prompt = PromptBuilder.placementEvalPrompt(answers, SelfLevel.BEGINNER)
+        assertTrue(prompt.contains("Never count a missing or unclear answer against the learner"))
+        assertTrue(prompt.contains("speech-recognition mistake, ignore that answer"))
+        assertTrue(prompt.contains("Answer: (no clear answer)"))
     }
 
     @Test
