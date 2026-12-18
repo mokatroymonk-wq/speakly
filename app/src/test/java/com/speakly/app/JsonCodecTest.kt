@@ -74,7 +74,10 @@ class JsonCodecTest {
             turns = 4,
             summaryAr = "ملخص",
             strengthsAr = listOf("ثقة", "نطق حلو"),
-            notes = listOf(MistakeNote("past_tense", "الماضي", "قل went")),
+            notes = listOf(
+                MistakeNote("past_tense", "الماضي", "قل went", said = "I go yesterday", better = "I went yesterday"),
+                MistakeNote("articles", "a / an / the", "ملاحظة قديمة")
+            ),
             newWords = listOf(LiveWord("market", "سوق", "example", 1L, 2L)),
             nextFocusAr = "الماضي",
             transcript = listOf(ChatTurn("user", "hello"), ChatTurn("model", "hi"))
@@ -83,5 +86,13 @@ class JsonCodecTest {
         assertEquals(listOf(session), back)
         assertTrue(JsonCodec.sessionsFromJson("nope").isEmpty())
         assertTrue(JsonCodec.sessionsFromJson("""[{"summaryAr":"no id"}]""").isEmpty())
+
+        // Old sessions without said/better still load with empty values.
+        val old = JsonCodec.sessionsFromJson(
+            """[{"id":"s-old","notes":[{"tag":"past_tense","titleAr":"الماضي","noteAr":"قل went"}]}]"""
+        )
+        assertEquals(1, old.size)
+        assertEquals("", old[0].notes[0].said)
+        assertEquals("", old[0].notes[0].better)
     }
 }
