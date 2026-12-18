@@ -16,12 +16,22 @@ import com.speakly.app.domain.ErrorMessages
 class SpeechRecognizerManager(context: Context) {
     data class Failure(val messageAr: String, val code: Int)
 
+    /**
+     * One recognition result. [confidence] is null when the device does not report it.
+     * [alternatives] holds the other guesses from the recognizer (best alternative first).
+     */
+    data class SpeechResult(
+        val text: String,
+        val confidence: Float?,
+        val alternatives: List<String>
+    )
+
     private val appContext = context.applicationContext
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
 
     var onPartial: ((String) -> Unit)? = null
-    var onResult: ((String) -> Unit)? = null
+    var onResult: ((SpeechResult) -> Unit)? = null
     var onFailure: ((Failure) -> Unit)? = null
 
     fun isAvailable(): Boolean = try {
@@ -44,7 +54,7 @@ class SpeechRecognizerManager(context: Context) {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, accent.localeTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, accent.localeTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
@@ -98,17 +108,20 @@ class SpeechRecognizerManager(context: Context) {
 
                 override fun onResults(results: Bundle?) {
                     listening = false
-                    val text = results
+                    val list = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
-                        ?.trim()
                         .orEmpty()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    val text = list.firstOrNull().orEmpty()
                     if (text.isEmpty()) {
                         onFailure?.invoke(
                             Failure(ErrorMessages.MIC_NO_MATCH, SpeechRecognizer.ERROR_NO_MATCH)
                         )
                     } else {
-                        onResult?.invoke(text)
+                        val scores = results?.getFloatArray(CONFIDENCE_SCORES_KEY)
+                        val confidence = scores?.firstOrNull()?.takeIf { !it.isNaN() && it in 0f..1f }
+                        onResult?.invoke(SpeechResult(text, confidence, list))
                     }
                 }
 
@@ -128,6 +141,7 @@ class SpeechRecognizerManager(context: Context) {
     companion object {
         const val ERROR_NOT_AVAILABLE = -100
         const val ERROR_START_FAILED = -101
+        const val CONFIDENCE_SCORES_KEY = "confidence_scores"
 
         fun mapError(error: Int): String = when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,

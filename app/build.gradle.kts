@@ -10,10 +10,17 @@ android {
 
     defaultConfig {
         applicationId = "com.speakly.app"
-        minSdk = 24
+        // MediaPipe Tasks Audio 1.5.0 (Kokoro TTS) declares minSdk 28 (Android 9+).
+        minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
+
+        ndk {
+            // Kokoro runs on arm64-v8a. armeabi-v7a is kept so 32-bit phones can still install
+            // and use the Android TTS fallback.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -46,6 +53,13 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    lint {
+        // Lint is not part of the release gate; release lint analysis crashes on the
+        // AGP 8.7 + lifecycle lint detector combination used by the MediaPipe dependency.
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 dependencies {
@@ -61,6 +75,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // On-device neural TTS (Kokoro-82M .litertlm bundle). Apache-2.0.
+    implementation("com.google.mediapipe:tasks-audio:1.5.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 
