@@ -22,6 +22,7 @@ class ResponseParserTest {
               "correction": "I went to the market yesterday.",
               "correction_note_ar": "بنقول went مش go لما نتكلم عن إمبارح.",
               "mistake_tag": "past_tense",
+              "correction_certain": true,
               "new_words": [{"word": "market", "meaning_ar": "سوق", "example": "I went to the market."}],
               "retry_expected": true
             }
@@ -31,9 +32,41 @@ class ResponseParserTest {
         assertEquals("I went to the market yesterday.", reply.correction)
         assertEquals("past_tense", reply.mistakeTag)
         assertTrue(reply.retryExpected)
+        assertTrue(reply.correctionCertain)
         assertEquals(1, reply.newWords.size)
         assertEquals("market", reply.newWords[0].word)
         assertEquals("سوق", reply.newWords[0].meaningAr)
+    }
+
+    @Test
+    fun `an uncertain correction is dropped completely`() {
+        val raw = """
+            {
+              "reply": "Nice try! We say: I went to the market. Can you try saying it again?",
+              "correction": "I went to the market.",
+              "correction_note_ar": "بنقول went",
+              "mistake_tag": "past_tense",
+              "correction_certain": false,
+              "retry_expected": true
+            }
+        """.trimIndent()
+        val reply = ResponseParser.parseChatReply(raw)
+        assertEquals("Nice try! We say: I went to the market. Can you try saying it again?", reply.reply)
+        assertEquals("", reply.correction)
+        assertEquals("", reply.correctionNoteAr)
+        assertEquals("none", reply.mistakeTag)
+        assertFalse(reply.correctionCertain)
+        assertFalse(reply.retryExpected)
+    }
+
+    @Test
+    fun `a correction without the certain flag is dropped`() {
+        val reply = ResponseParser.parseChatReply(
+            """{"reply":"ok","correction":"I went.","mistake_tag":"past_tense","retry_expected":true}"""
+        )
+        assertEquals("", reply.correction)
+        assertEquals("none", reply.mistakeTag)
+        assertFalse(reply.retryExpected)
     }
 
     @Test
@@ -48,8 +81,11 @@ class ResponseParserTest {
 
     @Test
     fun `parseChatReply maps unknown mistake tags to other`() {
-        val reply = ResponseParser.parseChatReply("""{"reply":"ok","mistake_tag":"spelling_magic"}""")
+        val reply = ResponseParser.parseChatReply(
+            """{"reply":"ok","mistake_tag":"spelling_magic","correction":"fixed it","correction_certain":true}"""
+        )
         assertEquals("other", reply.mistakeTag)
+        assertEquals("fixed it", reply.correction)
     }
 
     @Test
@@ -65,9 +101,11 @@ class ResponseParserTest {
               "summary_ar": "جلسة حلوة جدا!",
               "strengths_ar": ["اتكلمت بثقة", "استخدمت كلمات جديدة"],
               "notes": [
-                {"tag": "past_tense", "title_ar": "الماضي", "note_ar": "قل I went مش I go."},
-                {"tag": "weird", "note_ar": "ملاحظة بدون عنوان"},
-                {"tag": "articles", "title_ar": "a / an / the", "note_ar": ""}
+                {"tag": "past_tense", "title_ar": "الماضي", "note_ar": "قل I went مش I go.", "said": "I go to market yesterday", "better": "I went to the market yesterday.", "certain": true},
+                {"tag": "weird", "note_ar": "ملاحظة بدون عنوان", "said": "a cat", "better": "a cat", "certain": true},
+                {"tag": "articles", "title_ar": "a / an / the", "note_ar": "", "certain": true},
+                {"tag": "prepositions", "note_ar": "ملاحظة مش متأكد منها", "said": "in Monday", "better": "on Monday", "certain": false},
+                {"tag": "future", "note_ar": "ملاحظة من غير تأكيد"}
               ],
               "new_words": [{"word": "market", "meaning_ar": "سوق", "example": "I went to the market."}],
               "next_focus_ar": "ذاكر الأفعال في الماضي."
@@ -79,6 +117,8 @@ class ResponseParserTest {
         assertEquals(2, summary.notes.size)
         assertEquals("past_tense", summary.notes[0].tag)
         assertEquals("الماضي", summary.notes[0].titleAr)
+        assertEquals("I go to market yesterday", summary.notes[0].said)
+        assertEquals("I went to the market yesterday.", summary.notes[0].better)
         assertEquals("other", summary.notes[1].tag)
         assertEquals("أخطاء تانية", summary.notes[1].titleAr)
         assertEquals(1, summary.newWords.size)
