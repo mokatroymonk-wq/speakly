@@ -138,7 +138,12 @@ class ChatViewModel(application: Application) : ViewModel() {
             return
         }
         if (!recognizer.isAvailable()) {
-            _state.update { it.copy(micAvailable = false, notice = ErrorMessages.MIC_UNAVAILABLE) }
+            _state.update {
+                it.copy(
+                    micAvailable = false,
+                    notice = ErrorMessages.MIC_UNAVAILABLE
+                )
+            }
             return
         }
         tts.stop()
