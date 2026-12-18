@@ -112,6 +112,7 @@ fun SpeaklyRoot() {
 
             is Screen.Summary -> SessionSummaryScreen(
                 record = current.record,
+                repo = repo,
                 fromChat = current.fromChat,
                 onHome = { openHome() },
                 onNewChat = { openChat() }

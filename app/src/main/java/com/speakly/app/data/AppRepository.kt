@@ -1,6 +1,7 @@
 package com.speakly.app.data
 
 import android.content.Context
+import com.speakly.app.domain.CorrectionGuard
 import java.io.File
 
 /**
@@ -30,6 +31,34 @@ class AppRepository private constructor(context: Context) {
     fun addSession(session: SessionRecord) {
         val all = loadSessions() + session
         writeText(FILE_SESSIONS, JsonCodec.sessionsToJson(all))
+    }
+
+    /**
+     * Removes a correction note the learner marked as misheard ("ده مش كلامي") from a saved session.
+     * Live Words that came from that misheard sentence are removed too, so the mistake never
+     * returns in the repetition plan. Returns the updated session, or null when nothing changed.
+     */
+    fun dismissNote(sessionId: String, note: MistakeNote): SessionRecord? {
+        val all = loadSessions()
+        val index = all.indexOfFirst { it.id == sessionId }
+        if (index < 0) return null
+        val session = all[index]
+        val remaining = session.notes.filterNot { it == note }
+        if (remaining.size == session.notes.size) return session
+        val linkedKeys = session.newWords
+            .filter { CorrectionGuard.isWordLinkedToSentence(it.word, note.said) }
+            .map { it.word.trim().lowercase() }
+            .toSet()
+        val updated = session.copy(
+            notes = remaining,
+            newWords = session.newWords.filterNot { it.word.trim().lowercase() in linkedKeys }
+        )
+        val updatedAll = all.toMutableList().also { it[index] = updated }
+        writeText(FILE_SESSIONS, JsonCodec.sessionsToJson(updatedAll))
+        if (linkedKeys.isNotEmpty()) {
+            saveWords(loadWords().filterNot { it.word.trim().lowercase() in linkedKeys })
+        }
+        return updated
     }
 
     fun loadWords(): List<LiveWord> =
