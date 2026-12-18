@@ -93,11 +93,15 @@ object JsonCodec {
         .put("tag", note.tag)
         .put("titleAr", note.titleAr)
         .put("noteAr", note.noteAr)
+        .put("said", note.said)
+        .put("better", note.better)
 
     fun noteFromJson(o: JSONObject): MistakeNote = MistakeNote(
         tag = o.optString("tag", "other"),
         titleAr = o.optString("titleAr", ""),
-        noteAr = o.optString("noteAr", "")
+        noteAr = o.optString("noteAr", ""),
+        said = o.optString("said", ""),
+        better = o.optString("better", "")
     )
 
     fun turnToJson(turn: ChatTurn): JSONObject = JSONObject()
