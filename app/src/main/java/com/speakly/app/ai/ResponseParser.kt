@@ -1,0 +1,198 @@
+package com.speakly.app.ai
+
+import com.speakly.app.data.CefrLevel
+import com.speakly.app.data.ChatTurn
+import com.speakly.app.data.LiveWord
+import com.speakly.app.data.MistakeNote
+import com.speakly.app.data.SessionMode
+import com.speakly.app.data.SessionRecord
+import com.speakly.app.domain.GeminiErrorKind
+import com.speakly.app.domain.LiveWords
+import com.speakly.app.domain.MistakeTags
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class NewWord(
+    val word: String,
+    val meaningAr: String,
+    val example: String
+)
+
+data class ChatReply(
+    val reply: String,
+    val arabicHint: String = "",
+    val correction: String = "",
+    val correctionNoteAr: String = "",
+    val mistakeTag: String = MistakeTags.NONE,
+    val newWords: List<NewWord> = emptyList(),
+    val retryExpected: Boolean = false
+)
+
+data class SessionSummary(
+    val summaryAr: String,
+    val strengthsAr: List<String>,
+    val notes: List<MistakeNote>,
+    val newWords: List<NewWord>,
+    val nextFocusAr: String
+)
+
+data class PlacementEvaluation(
+    val cefr: CefrLevel,
+    val summaryAr: String
+)
+
+/** Parse the JSON answers from Gemini into app models. Tolerates missing optional fields. */
+object ResponseParser {
+
+    fun parseChatReply(raw: String): ChatReply {
+        val obj = GeminiClient.extractJsonObject(raw)
+        val reply = obj.optString("reply", "").trim()
+        if (reply.isEmpty()) throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
+        return ChatReply(
+            reply = reply,
+            arabicHint = obj.optString("arabic_hint", "").trim(),
+            correction = obj.optString("correction", "").trim(),
+            correctionNoteAr = obj.optString("correction_note_ar", "").trim(),
+            mistakeTag = MistakeTags.normalize(obj.optString("mistake_tag", MistakeTags.NONE)),
+            newWords = parseNewWords(obj.optJSONArray("new_words")),
+            retryExpected = obj.optBoolean("retry_expected", false)
+        )
+    }
+
+    fun parseSummary(raw: String): SessionSummary {
+        val obj = GeminiClient.extractJsonObject(raw)
+        val summary = obj.optString("summary_ar", "").trim()
+        if (summary.isEmpty()) throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
+        return SessionSummary(
+            summaryAr = summary,
+            strengthsAr = parseStringList(obj.optJSONArray("strengths_ar")),
+            notes = parseNotes(obj.optJSONArray("notes")),
+            newWords = parseNewWords(obj.optJSONArray("new_words")),
+            nextFocusAr = obj.optString("next_focus_ar", "").trim()
+        )
+    }
+
+    fun parsePlacement(raw: String): PlacementEvaluation {
+        val obj = GeminiClient.extractJsonObject(raw)
+        val code = obj.optString("cefr", "").trim().uppercase()
+        val level = when (code) {
+            "A1" -> CefrLevel.A1
+            "A2" -> CefrLevel.A2
+            "B1", "B2", "C1", "C2" -> CefrLevel.B1
+            else -> throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
+        }
+        return PlacementEvaluation(
+            cefr = level,
+            summaryAr = obj.optString("summary_ar", "").trim()
+        )
+    }
+
+    fun parseNewWords(array: JSONArray?): List<NewWord> {
+        if (array == null) return emptyList()
+        val result = ArrayList<NewWord>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val word = item.optString("word", "").trim()
+            if (word.isEmpty()) continue
+            result.add(
+                NewWord(
+                    word = word,
+                    meaningAr = item.optString("meaning_ar", "").trim(),
+                    example = item.optString("example", "").trim()
+                )
+            )
+        }
+        return result.distinctBy { it.word.lowercase() }.take(5)
+    }
+
+    private fun parseNotes(array: JSONArray?): List<MistakeNote> {
+        if (array == null) return emptyList()
+        val result = ArrayList<MistakeNote>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val note = item.optString("note_ar", "").trim()
+            if (note.isEmpty()) continue
+            val tag = MistakeTags.normalize(item.optString("tag", "other"))
+            val title = item.optString("title_ar", "").trim().ifEmpty { MistakeTags.titleFor(tag) }
+            result.add(MistakeNote(tag = tag, titleAr = title, noteAr = note))
+        }
+        return result.distinctBy { it.tag + "|" + it.noteAr }.take(4)
+    }
+
+    private fun parseStringList(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        val result = ArrayList<String>()
+        for (i in 0 until array.length()) {
+            val value = array.optString(i, "").trim()
+            if (value.isNotEmpty()) result.add(value)
+        }
+        return result.take(4)
+    }
+
+    /** Local summary used when Gemini is not reachable at the end of a session. */
+    fun fallbackSummary(
+        notes: List<MistakeNote>,
+        newWords: List<NewWord>,
+        turns: Int
+    ): SessionSummary {
+        val summary = if (turns > 0) {
+            "خلصت جلسة حلوة فيها $turns ردود بالإنجليزي. كمّل كده، كل محادثة بتفرق."
+        } else {
+            "الجلسة دي كانت قصيرة. جرّب تبدأ محادثة جديدة وتتكلم بحرية."
+        }
+        val strengths = if (turns > 0) {
+            listOf("اتكلمت إنجليزي من غير خوف", "كمّلت المحادثة لآخرها")
+        } else {
+            emptyList()
+        }
+        val nextFocus = notes.firstOrNull()?.titleAr?.let { "ركّز شوية على: $it" }
+            ?: "كمّل محادثة قصيرة كل يوم."
+        return SessionSummary(
+            summaryAr = summary,
+            strengthsAr = strengths,
+            notes = notes.take(4),
+            newWords = newWords.take(5),
+            nextFocusAr = nextFocus
+        )
+    }
+}
+
+object LiveWordFactory {
+    fun create(word: NewWord, now: Long): LiveWord = LiveWord(
+        word = word.word.trim(),
+        meaningAr = word.meaningAr.trim(),
+        example = word.example.trim(),
+        addedAt = now,
+        dueAt = LiveWords.nextDueAt(now)
+    )
+}
+
+/** Small helpers used by the chat screen to turn session data into stored records. */
+object SessionFactory {
+    fun build(
+        id: String,
+        startedAt: Long,
+        endedAt: Long,
+        mode: SessionMode,
+        speakingMs: Long,
+        turns: Int,
+        summary: SessionSummary,
+        transcript: List<ChatTurn>,
+        now: Long
+    ): SessionRecord = SessionRecord(
+        id = id,
+        startedAt = startedAt,
+        endedAt = endedAt,
+        mode = mode,
+        speakingMs = speakingMs,
+        turns = turns,
+        summaryAr = summary.summaryAr,
+        strengthsAr = summary.strengthsAr,
+        notes = summary.notes,
+        newWords = summary.newWords.map { word ->
+            LiveWordFactory.create(word, now)
+        },
+        nextFocusAr = summary.nextFocusAr,
+        transcript = transcript
+    )
+}
