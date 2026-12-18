@@ -171,7 +171,11 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(state.messages, key = { it.id }) { message ->
-                    MessageBubble(message = message, onRetry = { vm.retry(it) })
+                    MessageBubble(
+                        message = message,
+                        onRetry = { vm.retry(it) },
+                        onDismissCorrection = { vm.dismissCorrection(it) }
+                    )
                 }
                 if (state.phase == ChatPhase.THINKING) {
                     item(key = "typing") { TypingIndicator() }
@@ -183,6 +187,8 @@ fun ChatScreen(
                 onMicClick = { onMicClick() },
                 onStopSpeaking = { vm.stopSpeaking() },
                 onOpenSettings = onOpenSettings,
+                onConfirmPending = { vm.confirmPendingSpeech() },
+                onRejectPending = { vm.rejectPendingSpeech() },
                 showTextInput = showTextInput,
                 onToggleTextInput = { showTextInput = !showTextInput }
             )
@@ -265,7 +271,7 @@ private fun ModeSelector(mode: SessionMode, enabled: Boolean, onSelect: (Session
 }
 
 @Composable
-private fun MessageBubble(message: UiMessage, onRetry: (String) -> Unit) {
+private fun MessageBubble(message: UiMessage, onRetry: (String) -> Unit, onDismissCorrection: (Long) -> Unit) {
     when (message.role) {
         ChatRole.USER -> Box(Modifier.fillMaxWidth()) {
             Surface(
@@ -311,7 +317,17 @@ private fun MessageBubble(message: UiMessage, onRetry: (String) -> Unit) {
                 ) {
                     LtrText(text = message.text, style = MaterialTheme.typography.bodyLarge)
                     if (message.correction.isNotBlank()) {
-                        CorrectionBlock(message.correction, message.correctionNoteAr)
+                        CorrectionBlock(
+                            correction = message.correction,
+                            noteAr = message.correctionNoteAr,
+                            onDismiss = { onDismissCorrection(message.id) }
+                        )
+                    } else if (message.correctionDismissed) {
+                        Text(
+                            text = "تمام، مش هعتبرها خطأ.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     if (message.arabicHint.isNotBlank()) {
                         Text(
@@ -363,7 +379,7 @@ private fun MessageBubble(message: UiMessage, onRetry: (String) -> Unit) {
 }
 
 @Composable
-private fun CorrectionBlock(correction: String, noteAr: String) {
+private fun CorrectionBlock(correction: String, noteAr: String, onDismiss: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.secondaryContainer
@@ -387,6 +403,16 @@ private fun CorrectionBlock(correction: String, noteAr: String) {
                 Text(
                     text = noteAr,
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    text = "الفهم غلط / ده مش كلامي",
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
@@ -466,6 +492,8 @@ private fun BottomControls(
     onMicClick: () -> Unit,
     onStopSpeaking: () -> Unit,
     onOpenSettings: () -> Unit,
+    onConfirmPending: () -> Unit,
+    onRejectPending: () -> Unit,
     showTextInput: Boolean,
     onToggleTextInput: () -> Unit
 ) {
@@ -506,7 +534,58 @@ private fun BottomControls(
                 }
             }
 
-            when (state.phase) {
+            when {
+                state.pendingSpeech != null -> {
+                    // The learner checks the recognized text before it goes to the AI.
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "ده اللي سمعته:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LtrText(
+                                text = state.pendingSpeech.orEmpty(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "هو ده كلامك؟",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onConfirmPending,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text("أيوه، ده كلامي")
+                                }
+                                OutlinedButton(
+                                    onClick = onRejectPending,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(16.dp)
+                                ) {
+                                    Text("لأ، هقوله تاني")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> when (state.phase) {
                 ChatPhase.IDLE -> {
                     Box(
                         modifier = Modifier
@@ -600,6 +679,7 @@ private fun BottomControls(
                         Spacer(Modifier.width(10.dp))
                         Text("بجهز ملخص الجلسة…", style = MaterialTheme.typography.titleMedium)
                     }
+                }
                 }
             }
         }
