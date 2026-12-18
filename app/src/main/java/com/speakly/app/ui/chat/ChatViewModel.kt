@@ -21,10 +21,13 @@ import com.speakly.app.data.MistakeNote
 import com.speakly.app.data.SessionMode
 import com.speakly.app.data.SessionRecord
 import com.speakly.app.data.UserProfile
+import com.speakly.app.domain.CorrectionGuard
 import com.speakly.app.domain.ErrorMessages
 import com.speakly.app.domain.GeminiErrorKind
 import com.speakly.app.domain.LiveWords
 import com.speakly.app.domain.MistakeTags
+import com.speakly.app.domain.SpeechConfidence
+import com.speakly.app.speech.KokoroFallback
 import com.speakly.app.speech.SpeechRecognizerManager
 import com.speakly.app.speech.TtsManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +45,12 @@ data class UiMessage(
     val arabicHint: String = "",
     val correction: String = "",
     val correctionNoteAr: String = "",
+    val correctionTag: String = "",
+    val correctionDismissed: Boolean = false,
+    /** The learner line this reply answers (used when a correction is dismissed). */
+    val repliedToUserText: String = "",
+    /** Live Words keys that this reply added for the first time. */
+    val addedNewWordKeys: List<String> = emptyList(),
     val newWords: List<NewWord> = emptyList(),
     val retryText: String? = null,
     val includeInHistory: Boolean = true
@@ -60,7 +69,9 @@ data class ChatUiState(
     val turns: Int = 0,
     val sessionDone: SessionRecord? = null,
     val closedWithoutSession: Boolean = false,
-    val micAvailable: Boolean = true
+    val micAvailable: Boolean = true,
+    /** Recognized text waiting for the learner to confirm it is what they said. */
+    val pendingSpeech: String? = null
 )
 
 class ChatViewModel(application: Application) : ViewModel() {
@@ -81,12 +92,15 @@ class ChatViewModel(application: Application) : ViewModel() {
     private var dueWordsAtStart: List<LiveWord> = emptyList()
     private val sessionNotes = LinkedHashMap<String, MistakeNote>()
     private val sessionNewWords = LinkedHashMap<String, NewWord>()
+    private val dismissedLines = LinkedHashSet<String>()
+    private var isFirstSession = false
+    private var kokoroNoticeShown = false
     private var nextId = 1L
 
     init {
         tts.init()
         recognizer.onPartial = { text -> _state.update { it.copy(partialText = text) } }
-        recognizer.onResult = { text -> handleSpeechResult(text) }
+        recognizer.onResult = { result -> handleSpeechResult(result) }
         recognizer.onFailure = { failure -> handleSpeechFailure(failure) }
     }
 
@@ -97,6 +111,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         settings = repo.loadSettings()
         sessionStartedAt = System.currentTimeMillis()
         dueWordsAtStart = LiveWords.due(repo.loadWords(), sessionStartedAt, 8)
+        isFirstSession = repo.loadSessions().isEmpty()
         _state.update {
             it.copy(
                 keyMissing = !repo.hasApiKey(),
@@ -148,7 +163,14 @@ class ChatViewModel(application: Application) : ViewModel() {
         }
         tts.stop()
         listenStartedAt = SystemClock.elapsedRealtime()
-        _state.update { it.copy(phase = ChatPhase.LISTENING, partialText = "", notice = null) }
+        _state.update {
+            it.copy(
+                phase = ChatPhase.LISTENING,
+                partialText = "",
+                notice = null,
+                pendingSpeech = null
+            )
+        }
         recognizer.start(settings.accent)
     }
 
@@ -163,6 +185,24 @@ class ChatViewModel(application: Application) : ViewModel() {
 
     fun dismissNotice() {
         _state.update { it.copy(notice = null) }
+    }
+
+    /** The learner confirmed that the recognized sentence is what they said. */
+    fun confirmPendingSpeech() {
+        val text = _state.value.pendingSpeech?.trim().orEmpty()
+        if (text.isEmpty()) {
+            _state.update { it.copy(pendingSpeech = null) }
+            return
+        }
+        _state.update { it.copy(pendingSpeech = null, notice = null) }
+        submitUserText(text)
+    }
+
+    /** The learner says the recognized sentence is not what they said. Nothing is sent or corrected. */
+    fun rejectPendingSpeech() {
+        _state.update {
+            it.copy(pendingSpeech = null, notice = ErrorMessages.REPEAT_PROMPT)
+        }
     }
 
     fun submitUserText(raw: String) {
@@ -180,6 +220,7 @@ class ChatViewModel(application: Application) : ViewModel() {
                 phase = ChatPhase.THINKING,
                 partialText = "",
                 notice = null,
+                pendingSpeech = null,
                 turns = it.turns + 1,
                 messages = it.messages + UiMessage(
                     id = nextId++,
@@ -204,6 +245,54 @@ class ChatViewModel(application: Application) : ViewModel() {
         requestReply(retryText)
     }
 
+    /**
+     * The learner pressed "الفهم غلط / ده مش كلامي" on a correction.
+     * The correction is removed, its note leaves the session, and the Live Words it added are removed.
+     * The session continues normally.
+     */
+    fun dismissCorrection(messageId: Long) {
+        val msg = _state.value.messages.firstOrNull { it.id == messageId } ?: return
+        if (msg.correction.isBlank() && msg.correctionTag.isBlank()) return
+        val said = msg.repliedToUserText.trim()
+        val noteAr = msg.correctionNoteAr.ifEmpty { msg.correction }
+        if (msg.correctionTag.isNotBlank()) {
+            val current = sessionNotes[msg.correctionTag]
+            if (current != null && current.noteAr == noteAr) sessionNotes.remove(msg.correctionTag)
+        }
+        if (said.isNotEmpty()) {
+            dismissedLines.add(said)
+            val normalized = SpeechConfidence.normalize(said)
+            val iterator = sessionNotes.entries.iterator()
+            while (iterator.hasNext()) {
+                val note = iterator.next().value
+                if (note.said.isNotBlank() && SpeechConfidence.normalize(note.said) == normalized) {
+                    iterator.remove()
+                }
+            }
+        }
+        if (msg.addedNewWordKeys.isNotEmpty()) {
+            val keys = msg.addedNewWordKeys.map { it.trim().lowercase() }.toSet()
+            repo.saveWords(repo.loadWords().filterNot { it.word.trim().lowercase() in keys })
+            for (key in keys) sessionNewWords.remove(key)
+        }
+        _state.update { state ->
+            state.copy(
+                messages = state.messages.map {
+                    if (it.id == messageId) {
+                        it.copy(
+                            correction = "",
+                            correctionNoteAr = "",
+                            correctionTag = "",
+                            correctionDismissed = true
+                        )
+                    } else {
+                        it
+                    }
+                }
+            )
+        }
+    }
+
     fun endSession() {
         val snapshot = _state.value
         if (snapshot.phase == ChatPhase.SUMMARIZING) return
@@ -223,24 +312,34 @@ class ChatViewModel(application: Application) : ViewModel() {
                 .filter { it.includeInHistory && (it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT) }
                 .map { ChatTurn(if (it.role == ChatRole.USER) "user" else "model", it.text) }
             val mode = current.mode
+            val dismissed = dismissedLines.toList()
 
             var summary: SessionSummary? = null
             if (repo.hasApiKey()) {
                 try {
                     val raw = gemini.generate(
-                        PromptBuilder.summaryPrompt(mode, profile, transcript),
+                        PromptBuilder.summaryPrompt(mode, profile, transcript, dismissed),
                         emptyList(),
                         "Write the end-of-session feedback now."
                     )
-                    summary = ResponseParser.parseSummary(raw)
+                    val parsed = ResponseParser.parseSummary(raw)
+                    // Dismissed lines never come back as notes or as new words.
+                    summary = parsed.copy(
+                        notes = CorrectionGuard.filterSummaryNotes(parsed.notes, dismissed),
+                        newWords = parsed.newWords.filterNot { word ->
+                            dismissed.any { said -> CorrectionGuard.isWordLinkedToSentence(word.word, said) }
+                        }
+                    )
                 } catch (e: Exception) {
                     summary = null
                 }
             }
             if (summary == null) {
                 summary = ResponseParser.fallbackSummary(
-                    sessionNotes.values.toList(),
-                    sessionNewWords.values.toList(),
+                    CorrectionGuard.filterSummaryNotes(sessionNotes.values.toList(), dismissed),
+                    sessionNewWords.values.filterNot { word ->
+                        dismissed.any { said -> CorrectionGuard.isWordLinkedToSentence(word.word, said) }
+                    },
                     current.turns
                 )
             }
@@ -279,17 +378,51 @@ class ChatViewModel(application: Application) : ViewModel() {
         super.onCleared()
     }
 
-    private fun handleSpeechResult(text: String) {
+    private fun handleSpeechResult(result: SpeechRecognizerManager.SpeechResult) {
         val elapsed = (SystemClock.elapsedRealtime() - listenStartedAt).coerceAtLeast(0L)
+        val assessment = SpeechConfidence.assess(
+            text = result.text,
+            confidence = result.confidence,
+            alternatives = result.alternatives,
+            fromVoice = true,
+            firstSession = isFirstSession
+        )
+        if (assessment.unclear) {
+            // Never send unclear speech to the AI and never correct it. Ask the learner to repeat.
+            _state.update {
+                it.copy(
+                    phase = ChatPhase.IDLE,
+                    partialText = "",
+                    pendingSpeech = null,
+                    notice = ErrorMessages.SPEECH_UNCLEAR,
+                    speakingMs = it.speakingMs + elapsed
+                )
+            }
+            return
+        }
+        if (assessment.needsConfirm) {
+            // Show the recognized sentence and let the learner confirm it is what they said.
+            _state.update {
+                it.copy(
+                    phase = ChatPhase.IDLE,
+                    partialText = "",
+                    pendingSpeech = result.text,
+                    notice = ErrorMessages.CONFIRM_SPEECH_HINT,
+                    speakingMs = it.speakingMs + elapsed
+                )
+            }
+            return
+        }
         _state.update {
             it.copy(
                 phase = ChatPhase.IDLE,
                 partialText = "",
+                pendingSpeech = null,
                 notice = null,
                 speakingMs = it.speakingMs + elapsed
             )
         }
-        submitUserText(text)
+        submitUserText(result.text)
     }
 
     private fun handleSpeechFailure(failure: SpeechRecognizerManager.Failure) {
@@ -317,7 +450,7 @@ class ChatViewModel(application: Application) : ViewModel() {
             try {
                 val raw = gemini.generate(systemPrompt, history, text)
                 val reply = ResponseParser.parseChatReply(raw)
-                applyReply(reply, mode)
+                applyReply(reply, mode, text)
             } catch (e: GeminiException) {
                 showError(e, text)
             } catch (e: Exception) {
@@ -326,25 +459,31 @@ class ChatViewModel(application: Application) : ViewModel() {
         }
     }
 
-    private fun applyReply(reply: ChatReply, mode: SessionMode) {
+    private fun applyReply(reply: ChatReply, mode: SessionMode, userText: String) {
         val now = System.currentTimeMillis()
-        if (reply.newWords.isNotEmpty()) {
+        val existingWords = repo.loadWords()
+        val existingKeys = existingWords.map { it.word.trim().lowercase() }.toSet()
+        val addedKeys = if (reply.newWords.isNotEmpty()) {
             val incoming = reply.newWords.map { LiveWordFactory.create(it, now) }
-            repo.saveWords(LiveWords.merge(repo.loadWords(), incoming, now))
+            repo.saveWords(LiveWords.merge(existingWords, incoming, now))
             for (word in reply.newWords) {
                 sessionNewWords.putIfAbsent(word.word.lowercase(), word)
             }
+            CorrectionGuard.keysAddedByReply(reply.newWords.map { it.word }, existingKeys)
+        } else {
+            emptyList()
         }
-        if (reply.mistakeTag != MistakeTags.NONE &&
-            (reply.correction.isNotEmpty() || reply.correctionNoteAr.isNotEmpty())
-        ) {
+        val showCorrection = mode == SessionMode.NORMAL && reply.correctionCertain && reply.correction.isNotBlank()
+        val noteAr = reply.correctionNoteAr.ifEmpty { reply.correction }
+        if (showCorrection && reply.mistakeTag != MistakeTags.NONE) {
             sessionNotes[reply.mistakeTag] = MistakeNote(
                 tag = reply.mistakeTag,
                 titleAr = MistakeTags.titleFor(reply.mistakeTag),
-                noteAr = reply.correctionNoteAr.ifEmpty { reply.correction }
+                noteAr = noteAr,
+                said = userText,
+                better = reply.correction
             )
         }
-        val showCorrection = mode == SessionMode.NORMAL
         val message = UiMessage(
             id = nextId++,
             role = ChatRole.ASSISTANT,
@@ -352,6 +491,9 @@ class ChatViewModel(application: Application) : ViewModel() {
             arabicHint = reply.arabicHint,
             correction = if (showCorrection) reply.correction else "",
             correctionNoteAr = if (showCorrection) reply.correctionNoteAr else "",
+            correctionTag = if (showCorrection) reply.mistakeTag else "",
+            repliedToUserText = userText,
+            addedNewWordKeys = addedKeys,
             newWords = reply.newWords
         )
         _state.update { it.copy(messages = it.messages + message) }
@@ -376,6 +518,17 @@ class ChatViewModel(application: Application) : ViewModel() {
                         phase = if (it.phase == ChatPhase.SPEAKING) ChatPhase.IDLE else it.phase,
                         notice = ErrorMessages.TTS_UNAVAILABLE
                     )
+                }
+            },
+            onFallback = { reason ->
+                if (!kokoroNoticeShown) {
+                    kokoroNoticeShown = true
+                    val text = when (reason) {
+                        KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_NOT_DOWNLOADED
+                        KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
+                        KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
+                    }
+                    _state.update { it.copy(notice = text) }
                 }
             }
         )
