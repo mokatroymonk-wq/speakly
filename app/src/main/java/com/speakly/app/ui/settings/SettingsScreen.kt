@@ -1,5 +1,7 @@
 package com.speakly.app.ui.settings
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,11 +24,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -35,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,11 +62,19 @@ import com.speakly.app.data.AppRepository
 import com.speakly.app.data.AppSettings
 import com.speakly.app.data.VoiceGender
 import com.speakly.app.domain.ErrorMessages
+import com.speakly.app.speech.KokoroFallback
+import com.speakly.app.speech.KokoroModel
+import com.speakly.app.speech.KokoroVoices
 import com.speakly.app.speech.TtsManager
 import com.speakly.app.speech.VoiceSelector
 import com.speakly.app.ui.components.SectionCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,12 +83,19 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val cancelDownload = remember { AtomicBoolean(false) }
 
     val tts = remember { TtsManager(context) }
     var ttsReady by remember { mutableStateOf(false) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(Unit) {
         tts.init { ttsReady = true }
-        onDispose { tts.shutdown() }
+        onDispose {
+            cancelDownload.set(true)
+            downloadJob?.cancel()
+            tts.shutdown()
+        }
     }
 
     var settings by remember { mutableStateOf(repo.loadSettings()) }
@@ -87,17 +107,61 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
     var testing by remember { mutableStateOf(false) }
     var exactVoice by remember { mutableStateOf(true) }
 
-    LaunchedEffect(ttsReady, settings.accent, settings.voiceGender) {
-        if (ttsReady) {
+    var kokoroSupported by remember { mutableStateOf(KokoroModel.isDeviceSupported()) }
+    var kokoroInstalled by remember { mutableStateOf(KokoroModel.isInstalled(context)) }
+    var downloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadMessage by remember { mutableStateOf<String?>(null) }
+    var downloadError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ttsReady, settings.accent, settings.voiceGender, kokoroInstalled) {
+        if (ttsReady && !kokoroInstalled) {
             val voices = tts.availableVoices()
             exactVoice = voices.isEmpty() ||
                 VoiceSelector.hasExactMatch(voices, settings.accent, settings.voiceGender)
+        } else {
+            exactVoice = true
         }
     }
 
     fun update(newSettings: AppSettings) {
         settings = newSettings
         repo.saveSettings(newSettings)
+    }
+
+    fun startKokoroDownload() {
+        if (downloading) return
+        cancelDownload.set(false)
+        downloadMessage = null
+        downloadError = false
+        downloadProgress = 0f
+        downloading = true
+        val job = scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                KokoroModel.download(
+                    context = context,
+                    isCancelled = { cancelDownload.get() || !isActive },
+                    onProgress = { p -> mainHandler.post { downloadProgress = p } }
+                )
+            }
+            downloading = false
+            kokoroInstalled = KokoroModel.isInstalled(context)
+            if (ok) {
+                downloadProgress = 1f
+                downloadMessage = ErrorMessages.KOKORO_DOWNLOAD_OK
+                downloadError = false
+                tts.init()
+            } else {
+                downloadMessage = if (cancelDownload.get()) {
+                    ErrorMessages.KOKORO_DOWNLOAD_CANCELLED
+                } else {
+                    ErrorMessages.KOKORO_DOWNLOAD_FAILED
+                }
+                downloadError = true
+                downloadProgress = 0f
+            }
+        }
+        downloadJob = job
     }
 
     Scaffold(
@@ -286,32 +350,137 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
 
             SectionCard {
                 Text("الصوت", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "الصوت الأساسي هو Kokoro: صوت إنجليزي طبيعي بيشتغل على الجهاز من غير نت بعد أول تحميل.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(10.dp))
-                Text("نوع الصوت", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VoiceGender.entries.forEach { gender ->
-                        ChoiceChip(
-                            selected = settings.voiceGender == gender,
-                            label = gender.labelAr,
-                            onClick = { update(settings.copy(voiceGender = gender)) },
-                            modifier = Modifier.weight(1f)
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "صوت Kokoro على الجهاز",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        when {
+                            !kokoroSupported -> {
+                                Text(
+                                    text = "جهازك مش مدعوم لصوت Kokoro (محتاج معالج 64-bit)، فهيشتغل صوت أندرويد.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            kokoroInstalled -> {
+                                Text(
+                                    text = "صوت Kokoro جاهز ✓ بيشتغل من غير نت.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                TextButton(
+                                    onClick = {
+                                        tts.stop()
+                                        if (KokoroModel.delete(context)) {
+                                            kokoroInstalled = false
+                                            downloadMessage = "تم مسح ملف صوت Kokoro من الجهاز."
+                                            downloadError = false
+                                        }
+                                    },
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                                ) {
+                                    Text("مسح ملف الصوت (لتوفير المساحة)")
+                                }
+                            }
+
+                            else -> {
+                                Text(
+                                    text = "أول مرة بس: التطبيق ينزّل موديل Kokoro-82M (حوالي ${KokoroModel.DISPLAY_SIZE}) من Hugging Face، وبعدها الصوت يشتغل من غير نت.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (downloading) {
+                                    LinearProgressIndicator(
+                                        progress = { downloadProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Text(
+                                        text = "بيتنزّل… ${(downloadProgress * 100).roundToInt()}% (سيب التطبيق مفتوح)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            cancelDownload.set(true)
+                                            downloadJob?.cancel()
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp)
+                                    ) {
+                                        Text("إلغاء التحميل")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { startKokoroDownload() },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp)
+                                    ) {
+                                        Text("تنزيل صوت Kokoro (${KokoroModel.DISPLAY_SIZE})")
+                                    }
+                                }
+                            }
+                        }
+                        downloadMessage?.let { text ->
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (downloadError) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("اللهجة", style = MaterialTheme.typography.labelLarge)
+
+                Spacer(Modifier.height(14.dp))
+                Text("الصوت المختار", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Accent.entries.forEach { accent ->
-                        ChoiceChip(
-                            selected = settings.accent == accent,
-                            label = "لهجة ${accent.labelAr}",
-                            onClick = { update(settings.copy(accent = accent)) },
-                            modifier = Modifier.weight(1f)
-                        )
+                KokoroVoices.all.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { voice ->
+                            val selected = settings.accent == voice.accent && settings.voiceGender == voice.gender
+                            ChoiceChip(
+                                selected = selected,
+                                label = if (kokoroInstalled) voice.labelAr else "${voice.labelAr} (${voice.id})",
+                                onClick = {
+                                    update(settings.copy(accent = voice.accent, voiceGender = voice.gender))
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
+                Text(
+                    text = "لو الصوت ده مش متاح على الجهاز، هنستخدم أقرب صوت متاح تلقائيًا.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     text = "سرعة الكلام: ${String.format(Locale.US, "%.2f", settings.speechRate)}×",
@@ -336,15 +505,26 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 OutlinedButton(
                     onClick = {
                         tts.init { ttsReady = true }
+                        val accent = settings.accent
+                        val gender = settings.voiceGender
+                        val rate = settings.speechRate
                         tts.speak(
                             text = "Hello! This is how I sound. Let's practice English together.",
-                            accent = settings.accent,
-                            gender = settings.voiceGender,
-                            rate = settings.speechRate,
+                            accent = accent,
+                            gender = gender,
+                            rate = rate,
                             onDone = {},
                             onUnavailable = {
                                 message = ErrorMessages.TTS_UNAVAILABLE
                                 messageIsError = true
+                            },
+                            onFallback = { reason ->
+                                message = when (reason) {
+                                    KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_NOT_DOWNLOADED
+                                    KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
+                                    KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
+                                }
+                                messageIsError = false
                             }
                         )
                     },
@@ -359,7 +539,7 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 Text("عن التطبيق", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Speakly — نسخة 0.1 (تجربة شخصية).\nبياناتك ومفتاحك محفوظين على جهازك بس. التطبيق بيكلم Google Gemini بس، وباقي الكلام بيتفهم ويتقرأ من خدمات أندرويد المجانية على جهازك.",
+                    text = "Speakly — نسخة 0.2 (تجربة شخصية).\nبياناتك ومفتاحك محفوظين على جهازك بس. التطبيق بيكلم Google Gemini بس. الكلام بيتفهم بخدمة التعرف على الكلام في أندرويد، والردود بتتقرأ بصوت Kokoro المفتوح (رخصة Apache 2.0) على الجهاز، أو بصوت أندرويد لو الموديل مش منزّل.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
