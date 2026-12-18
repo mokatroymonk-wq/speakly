@@ -34,6 +34,19 @@ object ErrorMessages {
     const val MIC_GENERIC = "مش قادر أسمعك دلوقتي. جرّب تاني."
     const val TTS_UNAVAILABLE = "الصوت مش متاح على الجهاز ده، فهكتبلك الرد بدل ما أتكلم."
 
+    // Speech recognition confidence (accuracy first: never correct unclear speech).
+    const val SPEECH_UNCLEAR = "ممكن تعيدها؟ ما سمعتش الجملة بوضوح كفاية، فمش هصححها."
+    const val CONFIRM_SPEECH_HINT = "اتأكد إن ده كلامك قبل ما أرد."
+    const val REPEAT_PROMPT = "تمام، اضغط المايك وقولها تاني براحتك."
+
+    // Kokoro on-device voice.
+    const val KOKORO_NOT_DOWNLOADED = "صوت Kokoro مش منزّل لسه، فهستخدم صوت أندرويد مؤقتًا. تقدر تنزّله من الإعدادات."
+    const val KOKORO_UNSUPPORTED = "جهازك مش مدعوم لصوت Kokoro، فهستخدم صوت أندرويد."
+    const val KOKORO_FAILED = "صوت Kokoro مشتغلش، فهكمل بصوت أندرويد."
+    const val KOKORO_DOWNLOAD_OK = "صوت Kokoro جاهز ✓ هيشتغل من غير نت."
+    const val KOKORO_DOWNLOAD_FAILED = "التحميل ما كمّلش. اتأكد من الإنترنت ومساحة التخزين وجرّب تاني."
+    const val KOKORO_DOWNLOAD_CANCELLED = "تم إلغاء تحميل صوت Kokoro."
+
     fun messageFor(kind: GeminiErrorKind): String = when (kind) {
         GeminiErrorKind.MISSING_KEY -> KEY_MISSING
         GeminiErrorKind.INVALID_KEY -> KEY_INVALID

@@ -81,10 +81,17 @@ data class LiveWord(
     val lastReviewedAt: Long = 0L
 )
 
+/**
+ * One gentle correction note.
+ * [said] is the learner's sentence as heard by the app, [better] is the corrected sentence.
+ * Both are empty for old stored sessions.
+ */
 data class MistakeNote(
     val tag: String,
     val titleAr: String,
-    val noteAr: String
+    val noteAr: String,
+    val said: String = "",
+    val better: String = ""
 )
 
 /** One turn of a conversation. [role] is "user" or "model". */
