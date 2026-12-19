@@ -4,7 +4,9 @@
 
 - العنوان: https://speakly-api.mokatroymonk.workers.dev
 - الطلبات: `POST /` مع هيدر `x-speakly-token`.
-- الموديلات بالترتيب: `gemini-3.8-flash` ثم `gemini-3.5-flash-lite` ثم `gemini-3.6-flash`.
+- الموديلات بالترتيب (الأسرع الأول): `gemini-3.5-flash-lite` ثم `gemini-3.8-flash` ثم `gemini-3.6-flash`.
+- التفكير مقفول: الـworker بيحط `thinkingConfig: {"thinkingBudget": 0}` و`maxOutputTokens: 1024` جوه الطلب. لو موديل رفض الإعداد ده بـ400، بيعديه لنفس الموديل من غير الإعداد.
+- كل محاولة ليها 8 ثواني كحد أقصى، والطلب كله 20 ثانية. أي 404 أو 429 أو 5xx أو تعليق → الموديل اللي بعده فورًا.
 - حد بسيط: 30 طلب في الدقيقة لكل IP (في ذاكرة الـworker، تقريبي).
 
 ## النشر اليدوي

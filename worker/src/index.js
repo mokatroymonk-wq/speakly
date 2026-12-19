@@ -4,15 +4,29 @@
  * The phone app sends the same JSON body it used to send to Gemini, plus the app token.
  * This worker adds the Gemini key (a Worker secret) and forwards the request.
  * The key never reaches the APK.
+ *
+ * Speed rules:
+ * - The fastest model goes first.
+ * - Thinking is off, so the model answers at once.
+ * - Each attempt has a short timeout; a slow or busy model is skipped.
+ * - The answer is cut at a small token count, so it finishes sooner.
  */
 
+// Fastest first. A dead or busy model never holds the whole request.
 const MODELS = [
-  "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
+  "gemini-3.8-flash",
   "gemini-3.6-flash",
 ];
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+
+// Stop one model attempt after this long and try the next model.
+const ATTEMPT_TIMEOUT_MS = 8 * 1000;
+// Give up on the whole request after this long, so the app shows its error, not a hang.
+const TOTAL_TIMEOUT_MS = 20 * 1000;
+// Short answers finish faster. 1024 tokens is enough for the reply, correction and new words.
+const MAX_OUTPUT_TOKENS = 1024;
 
 // Simple limit per IP: 30 requests a minute. Normal use stays far below it.
 const LIMIT_PER_MINUTE = 30;
@@ -45,6 +59,66 @@ function jsonResponse(body, status) {
 
 function geminiError(status, message) {
   return { error: { status, message } };
+}
+
+/** Add the speed settings to the incoming body, keeping everything else. */
+function prepareBody(rawBody, withThinkingConfig) {
+  const root = JSON.parse(rawBody);
+  const config = root.generationConfig && typeof root.generationConfig === "object"
+    ? root.generationConfig
+    : {};
+  config.maxOutputTokens = MAX_OUTPUT_TOKENS;
+  if (withThinkingConfig) {
+    // Turn thinking off: the answer comes back much sooner.
+    config.thinkingConfig = { thinkingBudget: 0 };
+  } else {
+    delete config.thinkingConfig;
+  }
+  root.generationConfig = config;
+  return JSON.stringify(root);
+}
+
+/** A 400 that only complains about the thinking settings: retry the same model without them. */
+function rejectedThinkingSettings(status, text) {
+  if (status !== 400) return false;
+  const lower = text.toLowerCase();
+  return lower.includes("thinking");
+}
+
+async function callGemini(model, body, key, deadline) {
+  const target = `${GEMINI_BASE}/${model}:generateContent?key=` + encodeURIComponent(key);
+  const left = deadline - Date.now();
+  if (left <= 0) return { status: 504, text: "" };
+  const controller = new AbortController();
+  const budget = Math.min(ATTEMPT_TIMEOUT_MS, left);
+  let timer;
+  // Race the call against a timer, so a hung model is dropped even if abort is slow.
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({ status: 504, text: "" });
+    }, budget);
+  });
+  const call = (async () => {
+    try {
+      const response = await fetch(target, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      return { status: response.status, text };
+    } catch {
+      // Timeout or network error: treat it like a busy model.
+      return { status: 504, text: "" };
+    }
+  })();
+  try {
+    return await Promise.race([call, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export default {
@@ -88,28 +162,17 @@ export default {
       return jsonResponse(geminiError("INVALID_ARGUMENT", "Request body is not JSON."), 400);
     }
 
-    let lastStatus = 502;
+    const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+    let lastStatus = 503;
     let lastBody = "";
+
     for (const model of MODELS) {
-      const target =
-        `${GEMINI_BASE}/${model}:generateContent?key=` +
-        encodeURIComponent(env.GEMINI_API_KEY);
-      let response;
-      try {
-        response = await fetch(target, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body,
-        });
-      } catch {
-        return jsonResponse(
-          geminiError("UNAVAILABLE", "Gemini is not reachable right now."),
-          503,
-        );
+      let result = await callGemini(model, prepareBody(body, true), env.GEMINI_API_KEY, deadline);
+      if (rejectedThinkingSettings(result.status, result.text)) {
+        result = await callGemini(model, prepareBody(body, false), env.GEMINI_API_KEY, deadline);
       }
-      const text = await response.text();
-      if (response.ok) {
-        return new Response(text, {
+      if (result.status >= 200 && result.status < 300) {
+        return new Response(result.text, {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",
@@ -117,19 +180,31 @@ export default {
           },
         });
       }
-      lastStatus = response.status;
-      lastBody = text;
-      // Model missing or busy: try the next one.
-      if (response.status === 404 || response.status === 429) continue;
-      return new Response(text, {
-        status: response.status,
+      lastStatus = result.status;
+      lastBody = result.text;
+      // Busy, missing, too slow or broken: try the next model at once.
+      if (
+        result.status === 404 ||
+        result.status === 408 ||
+        result.status === 429 ||
+        result.status === 504 ||
+        result.status >= 500
+      ) {
+        continue;
+      }
+      // Other errors belong to this request, not to the model choice.
+      return new Response(result.text, {
+        status: result.status,
         headers: { "content-type": "application/json; charset=utf-8" },
       });
     }
 
-    return new Response(lastBody || JSON.stringify(geminiError("UNAVAILABLE", "No model answered.")), {
-      status: lastStatus,
-      headers: { "content-type": "application/json; charset=utf-8" },
-    });
+    return new Response(
+      lastBody || JSON.stringify(geminiError("UNAVAILABLE", "No model answered.")),
+      {
+        status: lastStatus >= 500 || lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      },
+    );
   },
 };
