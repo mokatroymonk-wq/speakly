@@ -64,6 +64,8 @@ data class ChatUiState(
     val mode: SessionMode = SessionMode.NORMAL,
     val partialText: String = "",
     val notice: String? = null,
+    /** A key is never needed now: the proxy holds it. Always false. */
+    val keyMissing: Boolean = false,
     val speakingMs: Long = 0L,
     val turns: Int = 0,
     val sessionDone: SessionRecord? = null,
@@ -304,7 +306,6 @@ class ChatViewModel(application: Application) : ViewModel() {
                     "Write the end-of-session feedback now."
                 )
                 val parsed = ResponseParser.parseSummary(raw)
-                // Dismissed lines never come back as notes or as new words.
                 summary = parsed.copy(
                     notes = CorrectionGuard.filterSummaryNotes(parsed.notes, dismissed),
                     newWords = parsed.newWords.filterNot { word ->
@@ -337,12 +338,10 @@ class ChatViewModel(application: Application) : ViewModel() {
             )
             repo.addSession(record)
 
-            // New words from the session summary also join Live Words (due tomorrow).
             val extraWords = summary.newWords.map { LiveWordFactory.create(it, endedAt) }
             if (extraWords.isNotEmpty()) {
                 repo.saveWords(LiveWords.merge(repo.loadWords(), extraWords, endedAt))
             }
-            // Words that were due today were used in this chat: schedule them again later.
             if (dueWordsAtStart.isNotEmpty()) {
                 repo.saveWords(
                     LiveWords.markReviewed(repo.loadWords(), dueWordsAtStart.map { it.word }, endedAt)
@@ -368,7 +367,6 @@ class ChatViewModel(application: Application) : ViewModel() {
             firstSession = isFirstSession
         )
         if (assessment.unclear) {
-            // Never send unclear speech to the AI and never correct it. Ask the learner to repeat.
             _state.update {
                 it.copy(
                     phase = ChatPhase.IDLE,
@@ -381,7 +379,6 @@ class ChatViewModel(application: Application) : ViewModel() {
             return
         }
         if (assessment.needsConfirm) {
-            // Show the recognized sentence and let the learner confirm it is what they said.
             _state.update {
                 it.copy(
                     phase = ChatPhase.IDLE,
@@ -503,12 +500,12 @@ class ChatViewModel(application: Application) : ViewModel() {
             onFallback = { reason ->
                 if (!kokoroNoticeShown) {
                     kokoroNoticeShown = true
-                    val text = when (reason) {
+                    val noticeText = when (reason) {
                         KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_PREPARING
                         KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
                         KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
                     }
-                    _state.update { it.copy(notice = text) }
+                    _state.update { it.copy(notice = noticeText) }
                 }
             }
         )
