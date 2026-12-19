@@ -524,7 +524,7 @@ class ChatViewModel(application: Application) : ViewModel() {
                 if (!kokoroNoticeShown) {
                     kokoroNoticeShown = true
                     val text = when (reason) {
-                        KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_NOT_DOWNLOADED
+                        KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_PREPARING
                         KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
                         KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
                     }
