@@ -1,6 +1,7 @@
 package com.speakly.app.data
 
 import android.content.Context
+import com.speakly.app.BuildConfig
 import com.speakly.app.domain.CorrectionGuard
 import java.io.File
 
@@ -68,9 +69,18 @@ class AppRepository private constructor(context: Context) {
         writeText(FILE_WORDS, JsonCodec.wordsToJson(words))
     }
 
-    fun hasApiKey(): Boolean = keyStore.hasKey()
+    /**
+     * True when a Gemini key is available: a key the learner stored in an older build first,
+     * then the key built into the APK from the GEMINI_API_KEY build secret.
+     */
+    fun hasApiKey(): Boolean = apiKey() != null
 
-    fun apiKey(): String? = keyStore.getKey()
+    fun apiKey(): String? {
+        val stored = keyStore.getKey()?.trim().orEmpty()
+        if (stored.isNotEmpty()) return stored
+        val builtIn = BuildConfig.GEMINI_API_KEY.trim()
+        return builtIn.ifEmpty { null }
+    }
 
     fun saveApiKey(key: String): Boolean = keyStore.saveKey(key)
 

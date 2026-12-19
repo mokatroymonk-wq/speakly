@@ -15,14 +15,14 @@ enum class GeminiErrorKind {
 /** Calm Arabic messages. The learner never has to debug anything alone. */
 object ErrorMessages {
     const val NO_INTERNET = "مفيش إنترنت دلوقتي. اتأكد من الاتصال وجرّب تاني."
-    const val KEY_MISSING = "محتاج مفتاح Gemini المجاني الأول. افتح الإعدادات وهتلاقي الخطوات بسيطة."
-    const val KEY_INVALID = "مفتاح Gemini اللي في الإعدادات مش صحيح. راجع المفتاح في الإعدادات وجرّب تاني."
+    const val KEY_MISSING = "مفيش مفتاح Gemini متظبط في النسخة دي. كلم مطوّر التطبيق."
+    const val KEY_INVALID = "المفتاح اللي في النسخة مش صحيح. كلم مطوّر التطبيق."
     const val QUOTA = "خلصت الحصة المجانية بتاعة Gemini مؤقتًا. استنى شوية وجرّب تاني، أو جرّب بكرة."
     const val SERVER = "خدمة Gemini مشغولة دلوقتي. جرّب تاني بعد لحظة."
     const val BAD_RESPONSE = "مش قادر أفهم رد Gemini دلوقتي. جرّب تاني."
     const val SAFETY = "مش قادر أرد على الكلام ده. جرّب موضوع تاني."
     const val UNKNOWN = "حصلت مشكلة صغيرة. جرّب تاني."
-    const val MODEL_NOT_FOUND = "موديل Gemini مش متاح للمفتاح ده. جرّب تاني أو راجع المفتاح في الإعدادات."
+    const val MODEL_NOT_FOUND = "موديل Gemini مش متاح للمفتاح ده. جرّب تاني."
 
     const val MIC_UNAVAILABLE = "خدمة التعرف على الكلام مش متاحة على الجهاز ده. تقدر تكتب بالإنجليزي تحت."
     const val MIC_PERMISSION = "محتاج إذن الميكروفون عشان أسمعك. اضغط الزرار ووافق على الإذن."
@@ -40,12 +40,9 @@ object ErrorMessages {
     const val REPEAT_PROMPT = "تمام، اضغط المايك وقولها تاني براحتك."
 
     // Kokoro on-device voice.
-    const val KOKORO_NOT_DOWNLOADED = "صوت Kokoro مش منزّل لسه، فهستخدم صوت أندرويد مؤقتًا. تقدر تنزّله من الإعدادات."
+    const val KOKORO_PREPARING = "بنجهّز صوت Kokoro… هستخدم صوت أندرويد مؤقتًا لحد ما يخلص."
     const val KOKORO_UNSUPPORTED = "جهازك مش مدعوم لصوت Kokoro، فهستخدم صوت أندرويد."
     const val KOKORO_FAILED = "صوت Kokoro مشتغلش، فهكمل بصوت أندرويد."
-    const val KOKORO_DOWNLOAD_OK = "صوت Kokoro جاهز ✓ هيشتغل من غير نت."
-    const val KOKORO_DOWNLOAD_FAILED = "التحميل ما كمّلش. اتأكد من الإنترنت ومساحة التخزين وجرّب تاني."
-    const val KOKORO_DOWNLOAD_CANCELLED = "تم إلغاء تحميل صوت Kokoro."
 
     fun messageFor(kind: GeminiErrorKind): String = when (kind) {
         GeminiErrorKind.MISSING_KEY -> KEY_MISSING
