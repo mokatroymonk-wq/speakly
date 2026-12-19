@@ -98,8 +98,6 @@ fun OnboardingScreen(
     var partial by remember { mutableStateOf("") }
     var micNotice by remember { mutableStateOf<String?>(null) }
     var evaluation by remember { mutableStateOf<PlacementEvaluation?>(null) }
-    var evaluatedByAi by remember { mutableStateOf(false) }
-    var hasKey by remember { mutableStateOf(repo.hasApiKey()) }
 
     fun startListening() {
         tts.stop()
@@ -189,7 +187,6 @@ fun OnboardingScreen(
         scope.launch {
             val pairs = PlacementTest.questions.mapIndexed { i, q -> q to answers[i] }
             var result: PlacementEvaluation? = null
-            var byAi = false
             if (!repo.apiKey().isNullOrBlank()) {
                 try {
                     val service = GeminiService { repo.apiKey() }
@@ -199,7 +196,6 @@ fun OnboardingScreen(
                         "Evaluate the answers now."
                     )
                     result = ResponseParser.parsePlacement(raw)
-                    byAi = true
                 } catch (e: Exception) {
                     result = null
                 }
@@ -210,7 +206,6 @@ fun OnboardingScreen(
                     summaryAr = ""
                 )
             }
-            evaluatedByAi = byAi
             evaluation = result
             val actual = result.cefr
             repo.saveProfile(
@@ -285,17 +280,6 @@ fun OnboardingScreen(
                         Text(
                             text = "متقلقش من الغلط. ده مش امتحان، ده بس عشان أعرف أبدأ معاك منين.",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    SectionCard {
-                        Text(
-                            text = if (hasKey) {
-                                "مفتاح Gemini متظبط، فالتقييم هيبقى أدق."
-                            } else {
-                                "مش هحتاج مفتاح Gemini في الاختبار ده. التقييم هيكون تقدير سريع من إجاباتك، وتقدر تضيف المفتاح بعدين من الإعدادات."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -538,45 +522,6 @@ fun OnboardingScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (!evaluatedByAi) {
-                        Text(
-                            text = "التقييم ده تقدير سريع من إجاباتك. لو ضفت مفتاح Gemini المجاني في الإعدادات، التقييم هيبقى أدق.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (!hasKey) {
-                        Surface(
-                            shape = MaterialTheme.shapes.medium,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "خطوة أخيرة: مفتاح Gemini المجاني",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = "عشان أبدأ أتكلم معاك، محتاج مفتاح Gemini المجاني. الخطوات بسيطة وموجودة في الإعدادات.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Button(
-                                    onClick = {
-                                        hasKey = repo.hasApiKey()
-                                        onOpenSettings()
-                                    },
-                                    shape = RoundedCornerShape(18.dp)
-                                ) {
-                                    Text("افتح الإعدادات")
-                                }
-                            }
-                        }
-                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Button(
@@ -587,7 +532,7 @@ fun OnboardingScreen(
                     shape = RoundedCornerShape(22.dp)
                 ) {
                     Text(
-                        text = if (hasKey) "يلا نبدأ" else "كمّل، هضيف المفتاح بعدين",
+                        text = "يلا نبدأ",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold
                     )
