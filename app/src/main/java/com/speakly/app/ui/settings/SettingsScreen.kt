@@ -22,7 +22,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -34,7 +33,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,10 +74,6 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
     }
 
     var settings by remember { mutableStateOf(repo.loadSettings()) }
-    var versionTaps by remember { mutableIntStateOf(0) }
-    var showKeyEntry by remember { mutableStateOf(false) }
-    var keyInput by remember { mutableStateOf("") }
-    var keyMessage by remember { mutableStateOf<String?>(null) }
     val voiceSetup by VoiceSetupStatus.state.collectAsState()
     var exactVoice by remember { mutableStateOf(true) }
 
@@ -284,12 +277,8 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 Text("عن التطبيق", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    modifier = Modifier.clickable {
-                        versionTaps++
-                        if (versionTaps >= 5) showKeyEntry = true
-                    },
-                    text = "Speakly — نسخة 0.3 (تجربة شخصية).\n" +
-                        "بياناتك محفوظة على جهازك بس. التطبيق بيتكلم مع Google Gemini بس. " +
+                    text = "Speakly — نسخة 0.4 (تجربة شخصية).\n" +
+                        "بياناتك محفوظة على جهازك بس. التطبيق بيتكلم مع خدمة Speakly الصغيرة بس، وهي اللي بتتكلم مع Google Gemini. مفيش أي مفتاح جوه التطبيق. " +
                         "الكلام بيتفهم بخدمة التعرف على الكلام في أندرويد، والردود بتتقرأ بصوت Kokoro المفتوح (رخصة Apache 2.0) على الجهاز، " +
                         "أو بصوت أندرويد لو الجهاز مش مدعوم. حجم موديل الصوت حوالي ${KokoroModel.DISPLAY_SIZE}، وهو جوه التطبيق.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -301,34 +290,6 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                // Hidden escape hatch for a build without a built-in key. Normal builds never show it.
-                if (!repo.hasApiKey() && showKeyEntry) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = keyInput,
-                        onValueChange = { keyInput = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("مفتاح للتجربة") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    TextButton(onClick = {
-                        val saved = repo.saveApiKey(keyInput.trim())
-                        keyMessage = if (saved && repo.hasApiKey()) "تم حفظ المفتاح على الجهاز." else "مش قادر أحفظ المفتاح."
-                        if (saved) keyInput = ""
-                    }) {
-                        Text("حفظ")
-                    }
-                    keyMessage?.let { message ->
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
 
             Spacer(Modifier.height(24.dp))
