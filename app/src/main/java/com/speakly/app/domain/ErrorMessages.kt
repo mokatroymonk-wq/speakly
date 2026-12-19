@@ -1,7 +1,6 @@
 package com.speakly.app.domain
 
 enum class GeminiErrorKind {
-    MISSING_KEY,
     INVALID_KEY,
     QUOTA,
     MODEL_NOT_FOUND,
@@ -14,15 +13,14 @@ enum class GeminiErrorKind {
 
 /** Calm Arabic messages. The learner never has to debug anything alone. */
 object ErrorMessages {
-    const val NO_INTERNET = "مفيش إنترنت دلوقتي. اتأكد من الاتصال وجرّب تاني."
-    const val KEY_MISSING = "مفيش مفتاح Gemini متظبط في النسخة دي. كلم مطوّر التطبيق."
-    const val KEY_INVALID = "المفتاح اللي في النسخة مش صحيح. كلم مطوّر التطبيق."
+    const val NO_INTERNET = "مش قادر أوصل للخدمة دلوقتي، جرّب تاني."
+    const val KEY_INVALID = "الخدمة رفضت الطلب دلوقتي، جرّب تاني بعد شوية."
     const val QUOTA = "خلصت الحصة المجانية بتاعة Gemini مؤقتًا. استنى شوية وجرّب تاني، أو جرّب بكرة."
-    const val SERVER = "خدمة Gemini مشغولة دلوقتي. جرّب تاني بعد لحظة."
-    const val BAD_RESPONSE = "مش قادر أفهم رد Gemini دلوقتي. جرّب تاني."
+    const val SERVER = "الخدمة مشغولة دلوقتي. جرّب تاني بعد لحظة."
+    const val BAD_RESPONSE = "مش قادر أفهم رد الخدمة دلوقتي. جرّب تاني."
     const val SAFETY = "مش قادر أرد على الكلام ده. جرّب موضوع تاني."
     const val UNKNOWN = "حصلت مشكلة صغيرة. جرّب تاني."
-    const val MODEL_NOT_FOUND = "موديل Gemini مش متاح للمفتاح ده. جرّب تاني."
+    const val MODEL_NOT_FOUND = "الخدمة مش متاحة دلوقتي. جرّب تاني."
 
     const val MIC_UNAVAILABLE = "خدمة التعرف على الكلام مش متاحة على الجهاز ده. تقدر تكتب بالإنجليزي تحت."
     const val MIC_PERMISSION = "محتاج إذن الميكروفون عشان أسمعك. اضغط الزرار ووافق على الإذن."
@@ -45,7 +43,6 @@ object ErrorMessages {
     const val KOKORO_FAILED = "صوت Kokoro مشتغلش، فهكمل بصوت أندرويد."
 
     fun messageFor(kind: GeminiErrorKind): String = when (kind) {
-        GeminiErrorKind.MISSING_KEY -> KEY_MISSING
         GeminiErrorKind.INVALID_KEY -> KEY_INVALID
         GeminiErrorKind.QUOTA -> QUOTA
         GeminiErrorKind.MODEL_NOT_FOUND -> MODEL_NOT_FOUND

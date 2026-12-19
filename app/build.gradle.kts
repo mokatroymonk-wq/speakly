@@ -6,9 +6,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Gemini key for the app, injected at build time from the GEMINI_API_KEY secret.
-// It is never written to a source file and never committed.
-val geminiApiKey: String = (System.getenv("GEMINI_API_KEY") ?: "").trim()
+// The Speakly proxy worker. These are not secrets: they only name the endpoint and the app token.
+// The Gemini key lives on the worker as a Worker secret and never reaches the APK.
+val proxyUrl: String =
+    (System.getenv("SPEAKLY_PROXY_URL") ?: "https://speakly-api.mokatroymonk.workers.dev").trim()
+val proxyToken: String =
+    (System.getenv("SPEAKLY_PROXY_TOKEN") ?: "speakly-app-3f9c1a7d64b2e815").trim()
 
 // Release signing: the workflow restores a fixed keystore from GitHub Secrets, so every
 // APK has the same signature and a new version installs over the old one.
@@ -25,8 +28,8 @@ android {
         // MediaPipe Tasks Audio 1.5.0 (Kokoro TTS) declares minSdk 28 (Android 9+).
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
 
         ndk {
             // Kokoro runs on arm64-v8a. armeabi-v7a is kept so 32-bit phones can still install
@@ -34,7 +37,8 @@ android {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
 
-        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+        buildConfigField("String", "SPEAKLY_PROXY_URL", "\"$proxyUrl\"")
+        buildConfigField("String", "SPEAKLY_PROXY_TOKEN", "\"$proxyToken\"")
     }
 
     signingConfigs {

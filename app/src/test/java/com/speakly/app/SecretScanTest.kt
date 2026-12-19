@@ -6,7 +6,7 @@ import java.io.File
 
 /**
  * Guards the repository: the Gemini key and GitHub tokens must never be written to a file.
- * The key is injected at build time into BuildConfig from the GEMINI_API_KEY secret only.
+ * The Gemini key lives on the Cloudflare Worker as a Worker secret only.
  */
 class SecretScanTest {
 
@@ -41,9 +41,9 @@ class SecretScanTest {
     }
 
     private companion object {
-        val skippedDirs = setOf(".git", "build", ".gradle", ".idea", ".tmp-ref", "caches")
+        val skippedDirs = setOf(".git", "build", ".gradle", ".idea", ".tmp-ref", "caches", ".ref")
         val textExtensions = setOf(
-            "kt", "kts", "java", "xml", "json", "properties", "md", "yml", "yaml", "txt", "pro", "toml"
+            "kt", "kts", "java", "xml", "json", "properties", "md", "yml", "yaml", "txt", "pro", "toml", "js", "ts"
         )
         val googleKey = Regex("AIza[0-9A-Za-z_-]{30,}")
         val githubToken = Regex("(ghp_[0-9A-Za-z]{30,}|github_pat_[0-9A-Za-z_]{30,})")

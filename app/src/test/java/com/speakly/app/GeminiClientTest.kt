@@ -128,8 +128,8 @@ class GeminiClientTest {
     fun `error message is in Arabic and specific`() {
         val quota = GeminiClient.parseError(429, null)
         assertTrue(quota.message!!.contains("الحصة المجانية"))
-        val invalid = GeminiClient.parseError(400, errorBody("INVALID_ARGUMENT", "API key not valid."))
-        assertTrue(invalid.message!!.contains("المفتاح"))
+        val invalid = GeminiClient.parseError(401, errorBody("UNAUTHENTICATED", "Bad app token."))
+        assertTrue(invalid.message!!.contains("جرّب تاني"))
     }
 
     @Test

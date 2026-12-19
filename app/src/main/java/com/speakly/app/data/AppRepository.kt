@@ -1,17 +1,15 @@
 package com.speakly.app.data
 
 import android.content.Context
-import com.speakly.app.BuildConfig
 import com.speakly.app.domain.CorrectionGuard
 import java.io.File
 
 /**
  * Local storage for Speakly. Everything stays on the device as JSON files
- * in the app's private folder. No server is contacted except Gemini.
+ * in the app's private folder. No server is contacted except the Speakly proxy.
  */
 class AppRepository private constructor(context: Context) {
     private val filesDir: File = context.applicationContext.filesDir
-    private val keyStore = SecureKeyStore(context.applicationContext)
 
     fun loadProfile(): UserProfile? = readText(FILE_PROFILE)?.let { JsonCodec.profileFromJson(it) }
 
@@ -68,23 +66,6 @@ class AppRepository private constructor(context: Context) {
     fun saveWords(words: List<LiveWord>) {
         writeText(FILE_WORDS, JsonCodec.wordsToJson(words))
     }
-
-    /**
-     * True when a Gemini key is available: a key the learner stored in an older build first,
-     * then the key built into the APK from the GEMINI_API_KEY build secret.
-     */
-    fun hasApiKey(): Boolean = apiKey() != null
-
-    fun apiKey(): String? {
-        val stored = keyStore.getKey()?.trim().orEmpty()
-        if (stored.isNotEmpty()) return stored
-        val builtIn = BuildConfig.GEMINI_API_KEY.trim()
-        return builtIn.ifEmpty { null }
-    }
-
-    fun saveApiKey(key: String): Boolean = keyStore.saveKey(key)
-
-    fun clearApiKey() = keyStore.clearKey()
 
     private fun readText(name: String): String? = try {
         val file = File(filesDir, name)

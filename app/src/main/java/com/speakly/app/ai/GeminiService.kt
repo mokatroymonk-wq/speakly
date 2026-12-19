@@ -10,46 +10,30 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /**
- * Talks to the Gemini REST API. The key is read from the encrypted local store
- * on every call and sent only to Google, in the x-goog-api-key header.
+ * Talks to the Speakly proxy worker, which adds the Gemini key and calls Gemini.
+ * The app never holds a Gemini key and never sends one.
  */
-class GeminiService(private val apiKeyProvider: () -> String?) {
+class GeminiService {
 
     suspend fun generate(
         systemPrompt: String,
         history: List<ChatTurn>,
         userText: String
     ): String = withContext(Dispatchers.IO) {
-        val key = apiKeyProvider()?.trim().orEmpty()
-        if (key.isEmpty()) throw GeminiException(GeminiErrorKind.MISSING_KEY)
-
+        if (!BackendConfig.isConfigured()) throw GeminiException(GeminiErrorKind.NETWORK)
         val body = GeminiClient.buildRequestJson(systemPrompt, history, userText)
             .toByteArray(Charsets.UTF_8)
-
-        var lastError: GeminiException? = null
-        for (model in GeminiModels.candidates) {
-            try {
-                return@withContext request(model, key, body)
-            } catch (e: GeminiException) {
-                if (e.kind == GeminiErrorKind.MODEL_NOT_FOUND) {
-                    lastError = e
-                    continue
-                }
-                throw e
-            }
-        }
-        throw lastError ?: GeminiException(GeminiErrorKind.MODEL_NOT_FOUND)
+        request(body)
     }
 
-    private fun request(model: String, key: String, body: ByteArray): String {
-        val url = URL("${GeminiModels.BASE_URL}/$model:generateContent")
-        val connection = (url.openConnection() as HttpURLConnection).apply {
+    private fun request(body: ByteArray): String {
+        val connection = (URL(BackendConfig.generateUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
-            readTimeout = 60_000
+            readTimeout = 90_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            setRequestProperty("x-goog-api-key", key)
+            setRequestProperty("x-speakly-token", BackendConfig.appToken)
         }
         try {
             connection.outputStream.use { it.write(body) }
