@@ -15,7 +15,7 @@ enum class GeminiErrorKind {
 object ErrorMessages {
     const val NO_INTERNET = "مش قادر أوصل للخدمة دلوقتي، جرّب تاني."
     const val KEY_INVALID = "الخدمة رفضت الطلب دلوقتي، جرّب تاني بعد شوية."
-    const val QUOTA = "خلصت الحصة المجانية بتاعة Gemini مؤقتًا. استنى شوية وجرّب تاني، أو جرّب بكرة."
+    const val QUOTA = "الخدمة مزنوقة شوية دلوقتي. استنى لحظة وجرّب تاني."
     const val SERVER = "الخدمة مشغولة دلوقتي. جرّب تاني بعد لحظة."
     const val BAD_RESPONSE = "مش قادر أفهم رد الخدمة دلوقتي. جرّب تاني."
     const val SAFETY = "مش قادر أرد على الكلام ده. جرّب موضوع تاني."
@@ -37,10 +37,10 @@ object ErrorMessages {
     const val CONFIRM_SPEECH_HINT = "اتأكد إن ده كلامك قبل ما أرد."
     const val REPEAT_PROMPT = "تمام، اضغط المايك وقولها تاني براحتك."
 
-    // Kokoro on-device voice.
-    const val KOKORO_PREPARING = "بنجهّز صوت Kokoro… هستخدم صوت أندرويد مؤقتًا لحد ما يخلص."
-    const val KOKORO_UNSUPPORTED = "جهازك مش مدعوم لصوت Kokoro، فهستخدم صوت أندرويد."
-    const val KOKORO_FAILED = "صوت Kokoro مشتغلش، فهكمل بصوت أندرويد."
+    // The app voice needs a moment or is not supported on this device.
+    const val KOKORO_PREPARING = "بنجهّز الصوت… هستخدم صوت أندرويد مؤقتًا لحد ما يخلص."
+    const val KOKORO_UNSUPPORTED = "جهازك مش بيدعم الصوت ده، فهستخدم صوت أندرويد."
+    const val KOKORO_FAILED = "الصوت مشتغلش، فهكمل بصوت أندرويد."
 
     fun messageFor(kind: GeminiErrorKind): String = when (kind) {
         GeminiErrorKind.INVALID_KEY -> KEY_INVALID

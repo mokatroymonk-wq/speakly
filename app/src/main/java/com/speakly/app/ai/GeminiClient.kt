@@ -14,9 +14,10 @@ class GeminiException(
 /** Model IDs checked against the Gemini API docs (December 2026). */
 object GeminiModels {
     const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    /** Fastest model first; the worker uses the same order. */
     val candidates: List<String> = listOf(
-        "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
         "gemini-3.6-flash"
     )
 }
@@ -52,7 +53,10 @@ object GeminiClient {
             "generationConfig",
             JSONObject()
                 .put("responseMimeType", "application/json")
-                .put("maxOutputTokens", 2048)
+                // Short answers come back sooner.
+                .put("maxOutputTokens", 1024)
+                // No thinking step: the reply is needed at once.
+                .put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         )
         return root.toString()
     }

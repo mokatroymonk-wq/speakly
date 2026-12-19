@@ -45,6 +45,8 @@ class GeminiClientTest {
 
         val config = root.getJSONObject("generationConfig")
         assertEquals("application/json", config.getString("responseMimeType"))
+        assertEquals(1024, config.getInt("maxOutputTokens"))
+        assertEquals(0, config.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
     }
 
     @Test
@@ -56,8 +58,8 @@ class GeminiClientTest {
 
     @Test
     fun `model list uses current stable Gemini models`() {
-        assertEquals("gemini-3.8-flash", GeminiModels.candidates.first())
-        assertTrue(GeminiModels.candidates.contains("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.5-flash-lite", GeminiModels.candidates.first())
+        assertTrue(GeminiModels.candidates.contains("gemini-3.8-flash"))
         assertTrue(GeminiModels.BASE_URL.contains("v1beta"))
     }
 
@@ -127,7 +129,7 @@ class GeminiClientTest {
     @Test
     fun `error message is in Arabic and specific`() {
         val quota = GeminiClient.parseError(429, null)
-        assertTrue(quota.message!!.contains("الحصة المجانية"))
+        assertTrue(quota.message!!.contains("جرّب تاني"))
         val invalid = GeminiClient.parseError(401, errorBody("UNAUTHENTICATED", "Bad app token."))
         assertTrue(invalid.message!!.contains("جرّب تاني"))
     }
