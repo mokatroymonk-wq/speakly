@@ -44,11 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.speakly.app.BuildConfig
 import com.speakly.app.data.AppRepository
 import com.speakly.app.data.AppSettings
 import com.speakly.app.domain.ErrorMessages
 import com.speakly.app.speech.KokoroFallback
-import com.speakly.app.speech.KokoroModel
 import com.speakly.app.speech.KokoroVoices
 import com.speakly.app.speech.TtsManager
 import com.speakly.app.speech.VoiceSelector
@@ -120,7 +120,7 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 Text("الصوت", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "الصوت الأساسي Kokoro: صوت إنجليزي طبيعي على الجهاز، والشغل كله أوفلاين بعد أول تحضير.",
+                    text = "صوت إنجليزي طبيعي. بعد أول تحضير بيشتغل من غير نت.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -128,14 +128,14 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
 
                 when (voiceSetup.phase) {
                     VoiceSetupPhase.READY -> Text(
-                        text = "صوت Kokoro جاهز ✓",
+                        text = "الصوت جاهز ✓",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
 
                     VoiceSetupPhase.PREPARING -> {
                         Text(
-                            text = "بنجهّز صوت Kokoro… ${(voiceSetup.progress * 100).roundToInt()}٪ " +
+                            text = "بنجهّز الصوت… ${(voiceSetup.progress * 100).roundToInt()}٪ " +
                                 "(أول مرة بس)",
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -150,14 +150,14 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                     }
 
                     VoiceSetupPhase.UNSUPPORTED -> Text(
-                        text = "جهازك مش مدعوم لصوت Kokoro (محتاج معالج 64-bit)، فهيشتغل صوت أندرويد.",
+                        text = "جهازك مش بيدعم الصوت ده، فهيشتغل صوت أندرويد.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     VoiceSetupPhase.FAILED -> {
                         Text(
-                            text = "تحضير صوت Kokoro ما كمّلش، فهنستخدم صوت أندرويد. اتأكد من الإنترنت واضغط «حاول تاني».",
+                            text = "تحضير الصوت ما كمّلش، فهنستخدم صوت أندرويد. اتأكد من الإنترنت واضغط «حاول تاني».",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -200,7 +200,7 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                 }
                 Text(
-                    text = "لو الصوت ده مش متاح على الجهاز، هنستخدم أقرب صوت متاح تلقائيًا.",
+                    text = "لو الصوت ده مش متاح على جهازك، هنستخدم أقرب صوت ليه.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -277,17 +277,8 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 Text("عن التطبيق", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Speakly — نسخة 0.4 (تجربة شخصية).\n" +
-                        "بياناتك محفوظة على جهازك بس. التطبيق بيتكلم مع خدمة Speakly الصغيرة بس، وهي اللي بتتكلم مع Google Gemini. مفيش أي مفتاح جوه التطبيق. " +
-                        "الكلام بيتفهم بخدمة التعرف على الكلام في أندرويد، والردود بتتقرأ بصوت Kokoro المفتوح (رخصة Apache 2.0) على الجهاز، " +
-                        "أو بصوت أندرويد لو الجهاز مش مدعوم. حجم موديل الصوت حوالي ${KokoroModel.DISPLAY_SIZE}، وهو جوه التطبيق.",
+                    text = "Speakly — نسخة ${BuildConfig.VERSION_NAME}\nبياناتك محفوظة على جهازك.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "التطبيق بيتأكد من التحديثات لوحده، وبيعرض «تحديث» لما تنزل نسخة جديدة.",
-                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
