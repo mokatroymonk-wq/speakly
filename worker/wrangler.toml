@@ -1,0 +1,11 @@
+name = "speakly-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# The app sends this token in the x-speakly-token header.
+# It is not a secret: its job is to stop random requests from a leaked URL.
+[vars]
+APP_TOKEN = "speakly-app-3f9c1a7d64b2e815"
+
+# GEMINI_API_KEY is a Worker secret: npx wrangler secret put GEMINI_API_KEY
+# Never put the key in this file.
