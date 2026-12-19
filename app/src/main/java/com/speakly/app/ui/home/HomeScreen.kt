@@ -42,6 +42,7 @@ import com.speakly.app.ui.components.LtrText
 import com.speakly.app.ui.components.SectionCard
 import com.speakly.app.ui.components.StatCard
 import com.speakly.app.ui.components.formatDay
+import com.speakly.app.ui.update.UpdateBanner
 
 @Composable
 fun HomeScreen(
@@ -55,7 +56,6 @@ fun HomeScreen(
     val profile = remember(refreshKey) { repo.loadProfile() ?: UserProfile() }
     val sessions = remember(refreshKey) { repo.loadSessions().sortedByDescending { it.startedAt } }
     val words = remember(refreshKey) { repo.loadWords() }
-    val hasKey = remember(refreshKey) { repo.hasApiKey() }
     val stats = remember(sessions, now) { ProgressCalculator.compute(sessions, now) }
     val dueWords = remember(words, now) { LiveWords.due(words, now, 5) }
 
@@ -98,35 +98,7 @@ fun HomeScreen(
             }
         }
 
-        if (!hasKey) {
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "محتاج مفتاح Gemini المجاني",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                    Text(
-                        text = "عشان أتكلم معاك وأصحح لك، ضيف المفتاح من الإعدادات. الخطوات بسيطة وموجودة هناك.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
-                    Button(
-                        onClick = onSettings,
-                        shape = RoundedCornerShape(18.dp)
-                    ) {
-                        Text("افتح الإعدادات")
-                    }
-                }
-            }
-        }
+        UpdateBanner()
 
         Button(
             onClick = onStartChat,
