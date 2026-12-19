@@ -17,7 +17,6 @@ import java.security.MessageDigest
  */
 object KokoroModel {
     const val FILE_NAME = "kokoro_int8_gpu_fp16.litertlm"
-    const val DISPLAY_SIZE = "295 ميجا"
     const val DOWNLOAD_URL =
         "https://huggingface.co/litert-community/Kokoro-82M/resolve/bf1c2405642aa310bd210205c22d3ae1abc253fb/kokoro_int8_gpu_fp16.litertlm"
     const val SHA256 = "1ef178b127ec48c737daf17eabb4cea5f6b3ffbc510aced270fe5c267bbeac52"
@@ -172,7 +171,7 @@ object KokoroModel {
                     instanceFollowRedirects = false
                     connectTimeout = 30_000
                     readTimeout = 60_000
-                    setRequestProperty("User-Agent", "Speakly/0.3 (Android)")
+                    setRequestProperty("User-Agent", "Speakly/0.5 (Android)")
                 }
                 conn = current
                 response = current.responseCode
