@@ -13,3 +13,11 @@ app/build/
 *.keystore
 *.jks
 local.properties
+
+# Bundled voice model (added by the release workflow, never committed)
+app/src/main/assets/*.litertlm
+
+# Signing material
+*.jks
+*.keystore
+keystore.properties
