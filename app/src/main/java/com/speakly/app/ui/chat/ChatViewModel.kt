@@ -64,7 +64,6 @@ data class ChatUiState(
     val mode: SessionMode = SessionMode.NORMAL,
     val partialText: String = "",
     val notice: String? = null,
-    val keyMissing: Boolean = false,
     val speakingMs: Long = 0L,
     val turns: Int = 0,
     val sessionDone: SessionRecord? = null,
@@ -77,7 +76,7 @@ data class ChatUiState(
 class ChatViewModel(application: Application) : ViewModel() {
 
     private val repo = AppRepository.get(application)
-    private val gemini = GeminiService { repo.apiKey() }
+    private val gemini = GeminiService()
     private val tts = TtsManager(application)
     private val recognizer = SpeechRecognizerManager(application)
 
@@ -112,12 +111,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         sessionStartedAt = System.currentTimeMillis()
         dueWordsAtStart = LiveWords.due(repo.loadWords(), sessionStartedAt, 8)
         isFirstSession = repo.loadSessions().isEmpty()
-        _state.update {
-            it.copy(
-                keyMissing = !repo.hasApiKey(),
-                micAvailable = recognizer.isAvailable()
-            )
-        }
+        _state.update { it.copy(micAvailable = recognizer.isAvailable()) }
         val greeting = "Hi! I'm Speakly. Let's have a quick chat. How are you today?"
         _state.update {
             it.copy(
@@ -148,10 +142,6 @@ class ChatViewModel(application: Application) : ViewModel() {
     }
 
     fun startListening() {
-        if (!repo.hasApiKey()) {
-            _state.update { it.copy(keyMissing = true, notice = ErrorMessages.KEY_MISSING) }
-            return
-        }
         if (!recognizer.isAvailable()) {
             _state.update {
                 it.copy(
@@ -210,10 +200,6 @@ class ChatViewModel(application: Application) : ViewModel() {
         if (text.isEmpty()) return
         val phase = _state.value.phase
         if (phase == ChatPhase.THINKING || phase == ChatPhase.SUMMARIZING) return
-        if (!repo.hasApiKey()) {
-            _state.update { it.copy(keyMissing = true, notice = ErrorMessages.KEY_MISSING) }
-            return
-        }
         tts.stop()
         _state.update {
             it.copy(
@@ -235,10 +221,6 @@ class ChatViewModel(application: Application) : ViewModel() {
     fun retry(retryText: String) {
         val phase = _state.value.phase
         if (phase == ChatPhase.THINKING || phase == ChatPhase.SUMMARIZING) return
-        if (!repo.hasApiKey()) {
-            _state.update { it.copy(keyMissing = true, notice = ErrorMessages.KEY_MISSING) }
-            return
-        }
         _state.update { current ->
             current.copy(messages = current.messages.filterNot { it.role == ChatRole.ERROR && it.retryText == retryText })
         }
@@ -315,24 +297,22 @@ class ChatViewModel(application: Application) : ViewModel() {
             val dismissed = dismissedLines.toList()
 
             var summary: SessionSummary? = null
-            if (repo.hasApiKey()) {
-                try {
-                    val raw = gemini.generate(
-                        PromptBuilder.summaryPrompt(mode, profile, transcript, dismissed),
-                        emptyList(),
-                        "Write the end-of-session feedback now."
-                    )
-                    val parsed = ResponseParser.parseSummary(raw)
-                    // Dismissed lines never come back as notes or as new words.
-                    summary = parsed.copy(
-                        notes = CorrectionGuard.filterSummaryNotes(parsed.notes, dismissed),
-                        newWords = parsed.newWords.filterNot { word ->
-                            dismissed.any { said -> CorrectionGuard.isWordLinkedToSentence(word.word, said) }
-                        }
-                    )
-                } catch (e: Exception) {
-                    summary = null
-                }
+            try {
+                val raw = gemini.generate(
+                    PromptBuilder.summaryPrompt(mode, profile, transcript, dismissed),
+                    emptyList(),
+                    "Write the end-of-session feedback now."
+                )
+                val parsed = ResponseParser.parseSummary(raw)
+                // Dismissed lines never come back as notes or as new words.
+                summary = parsed.copy(
+                    notes = CorrectionGuard.filterSummaryNotes(parsed.notes, dismissed),
+                    newWords = parsed.newWords.filterNot { word ->
+                        dismissed.any { said -> CorrectionGuard.isWordLinkedToSentence(word.word, said) }
+                    }
+                )
+            } catch (e: Exception) {
+                summary = null
             }
             if (summary == null) {
                 summary = ResponseParser.fallbackSummary(
@@ -454,7 +434,7 @@ class ChatViewModel(application: Application) : ViewModel() {
             } catch (e: GeminiException) {
                 showError(e, text)
             } catch (e: Exception) {
-                showError(GeminiException(GeminiErrorKind.UNKNOWN), text)
+                showError(GeminiException(GeminiErrorKind.NETWORK), text)
             }
         }
     }
@@ -545,10 +525,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         _state.update {
             it.copy(
                 messages = it.messages + message,
-                phase = ChatPhase.IDLE,
-                keyMissing = it.keyMissing ||
-                    error.kind == GeminiErrorKind.MISSING_KEY ||
-                    error.kind == GeminiErrorKind.INVALID_KEY
+                phase = ChatPhase.IDLE
             )
         }
     }
