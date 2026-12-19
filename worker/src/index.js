@@ -22,9 +22,11 @@ const MODELS = [
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 // Stop one model attempt after this long and try the next model.
-const ATTEMPT_TIMEOUT_MS = 8 * 1000;
+const ATTEMPT_TIMEOUT_MS = 6 * 1000;
 // Give up on the whole request after this long, so the app shows its error, not a hang.
 const TOTAL_TIMEOUT_MS = 20 * 1000;
+// Models that answered 400 to the thinking setting. The worker remembers them.
+const noThinkingModels = new Set();
 // Short answers finish faster. 1024 tokens is enough for the reply, correction and new words.
 const MAX_OUTPUT_TOKENS = 1024;
 
@@ -158,19 +160,30 @@ export default {
     const deadline = Date.now() + TOTAL_TIMEOUT_MS;
     let lastStatus = 503;
     let lastBody = "";
+    const attempts = [];
 
     for (const model of MODELS) {
-      let result = await callGemini(model, prepareBody(body, true), env.GEMINI_API_KEY, deadline);
-      if (result.status === 400) {
-        // Some models refuse thinkingBudget 0. Ask the same model again without it.
+      if (Date.now() >= deadline) break;
+      const withThinking = !noThinkingModels.has(model);
+      let result = await callGemini(
+        model,
+        prepareBody(body, withThinking),
+        env.GEMINI_API_KEY,
+        deadline,
+      );
+      if (result.status === 400 && withThinking) {
+        // This model refuses thinkingBudget 0. Remember that and ask again without it.
+        noThinkingModels.add(model);
         result = await callGemini(model, prepareBody(body, false), env.GEMINI_API_KEY, deadline);
       }
+      attempts.push(`${model}:${result.status}`);
       if (result.status >= 200 && result.status < 300) {
         return new Response(result.text, {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",
             "cache-control": "no-store",
+            "x-speakly-model": model,
           },
         });
       }
@@ -194,12 +207,15 @@ export default {
       });
     }
 
-    return new Response(
-      lastBody || JSON.stringify(geminiError("UNAVAILABLE", "No model answered.")),
-      {
-        status: lastStatus >= 500 || lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus,
-        headers: { "content-type": "application/json; charset=utf-8" },
+    const failure = lastBody
+      ? lastBody
+      : JSON.stringify(geminiError("UNAVAILABLE", "No model answered."));
+    return new Response(failure, {
+      status: lastStatus >= 500 || lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "x-speakly-attempts": attempts.join(","),
       },
-    );
+    });
   },
 };
