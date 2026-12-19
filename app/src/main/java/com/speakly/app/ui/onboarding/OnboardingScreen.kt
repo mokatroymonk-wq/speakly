@@ -47,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -187,18 +186,16 @@ fun OnboardingScreen(
         scope.launch {
             val pairs = PlacementTest.questions.mapIndexed { i, q -> q to answers[i] }
             var result: PlacementEvaluation? = null
-            if (!repo.apiKey().isNullOrBlank()) {
-                try {
-                    val service = GeminiService { repo.apiKey() }
-                    val raw = service.generate(
-                        PromptBuilder.placementEvalPrompt(pairs, selfLevel),
-                        emptyList(),
-                        "Evaluate the answers now."
-                    )
-                    result = ResponseParser.parsePlacement(raw)
-                } catch (e: Exception) {
-                    result = null
-                }
+            try {
+                val service = GeminiService()
+                val raw = service.generate(
+                    PromptBuilder.placementEvalPrompt(pairs, selfLevel),
+                    emptyList(),
+                    "Evaluate the answers now."
+                )
+                result = ResponseParser.parsePlacement(raw)
+            } catch (e: Exception) {
+                result = null
             }
             if (result == null) {
                 result = PlacementEvaluation(
