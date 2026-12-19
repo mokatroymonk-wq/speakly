@@ -2,7 +2,7 @@
 
 رفيق محادثة بالصوت لتعلم الإنجليزية. بتتكلم، التطبيق يسمعك ويرد عليك بالصوت، ويصحح لك بهدوء.
 
-الإصدار الحالي: **0.3** (Android 9+).
+الإصدار الحالي: **0.4** (Android 9+).
 
 ## تحميل
 
@@ -10,11 +10,12 @@
 
 https://github.com/mokatroymonk-wq/speakly/releases/latest/download/speakly.apk
 
-## الجديد في 0.3
+## الجديد في 0.4
 
-- **صوت Kokoro جوه التطبيق:** موديل Kokoro-82M (LiteRT-LM، رخصة Apache-2.0) بقى مدمج في الـAPK. أول ما التطبيق يتفتح بيعمل نسخة سريعة للموديل في مساحة التطبيق من غير أي خطوة من المستخدم، وبعدها الصوت شغال أوفلاين. لو نسخة بناء من غير الموديل، التطبيق بينزّله لوحده في الخلفية.
-- **مفتاح Gemini مدمج:** الـworkflow بيقرأ الـsecret `GEMINI_API_KEY` ويحقنه في `BuildConfig` وقت البناء. مفيش خانة مفتاح في مسار المستخدم. لو المستخدم عنده مفتاح محفوظ من نسخة قديمة، ده بياخد الأولوية.
-- **تحديث من جوه التطبيق:** التطبيق بيسأل GitHub API عن آخر Release وبيقارن `versionCode`. لو فيه أحدث بيعرض «تحديث»، ينزّل الـAPK بتقدّم وإلغاء، يتأكد من اسم الحزمة والإصدار والتوقيع، وبعدين يفتح شاشة تسطيب أندرويد. الفحص التلقائي مرة كل يوم، ولو مفيش نت بيسكت.
+- **مفيش مفتاح Gemini جوه التطبيق.** التطبيق بيكلم خدمة Speakly الصغيرة (Cloudflare Worker اسمها `speakly-api`) وهي اللي بتحط المفتاح وتكلم Gemini. المفتاح متسجل في الـWorker كـsecret بس.
+- **حماية:** كل طلب لازم يكون معاه هيدر `x-speakly-token`، والـworker يرفض غيره بـ401. فيه كمان حد بسيط 30 طلب في الدقيقة لكل IP.
+- **رسالة واضحة لو الخدمة وقعت:** «مش قادر أوصل للخدمة دلوقتي، جرّب تاني» من غير crash.
+- باقي الحاجات زي ما هي: صوت Kokoro جوه الـAPK، 4 أصوات، قاعدة الدقة، زر «الفهم غلط»، والتحديث من جوه التطبيق.
 
 ## للمطوّر
 
@@ -22,17 +23,21 @@ https://github.com/mokatroymonk-wq/speakly/releases/latest/download/speakly.apk
 
 | الاسم | إيه ده |
 | --- | --- |
-| `GEMINI_API_KEY` | مفتاح Gemini اللي بيتحقن في البناء. من غيره التطبيق بيبنى عادي بس مفيش مفتاح مدمج. |
-| `SPEAKLY_KEYSTORE_B64` | مفتاح التوقيع الثابت (base64 لملف PKCS12). كل النسخ بتتوقّع بيه عشان التحديث يشتغل فوق القديم. |
+| `GEMINI_API_KEY` | مفتاح Gemini. بيتحط على الـworker كـWorker secret وقت النشر، ومش بيوصل للـAPK. |
+| `CLOUDFLARE_API_TOKEN` | توكن Cloudflare عشان الـworkflow ينشر الـworker. |
+| `CLOUDFLARE_ACCOUNT_ID` | رقم حساب Cloudflare بتاع محمد. |
+| `SPEAKLY_KEYSTORE_B64` | مفتاح توقيع الـAPK (base64 لملف PKCS12). |
 | `SPEAKLY_KEYSTORE_PASSWORD` | كلمة سر مفتاح التوقيع. |
+
+من غير توكن Cloudflare، الـworkflow يبني الـAPK ويكمّل، بس الـworker ما يتنشرش. تقدر تنشره بنفسك من مجلد `worker` بـ`npx wrangler deploy`.
 
 ### البناء
 
 ```
-GEMINI_API_KEY=... gradle testDebugUnitTest assembleRelease
+gradle testDebugUnitTest assembleRelease
 ```
 
-الموديل مش في المستودع. الـworkflow بينزّله من Hugging Face (نفس نسخة `bf1c240`) ويتحقق من SHA-256 قبل البناء، ويحمّله في `app/src/main/assets/`.
+الموديل مش في المستودع. الـworkflow بينزّله من Hugging Face (نفس نسخة `bf1c240`) ويتحقق من SHA-256 قبل البناء.
 
 ### الاختبارات
 
@@ -40,4 +45,4 @@ GEMINI_API_KEY=... gradle testDebugUnitTest assembleRelease
 gradle testDebugUnitTest
 ```
 
-منها `SecretScanTest` اللي بيفشل لو أي مفتاح API أو توكن اتكتب في ملفات المشروع.
+منها `SecretScanTest` اللي بيفشل لو أي مفتاح API أو توكن اتكتب في ملفات المشروع، و`BackendConfigTest` للتأكد إن التطبيق بيروح للـworker ومش لـGoogle.

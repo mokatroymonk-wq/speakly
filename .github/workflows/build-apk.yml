@@ -12,9 +12,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      # Injected into BuildConfig at build time. Never written to a source file.
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -73,6 +70,25 @@ jobs:
             echo "::warning::SPEAKLY_KEYSTORE_B64 is not set: the APK uses the debug key and in-app updates cannot install over an older version."
           fi
 
+      - name: Deploy the Speakly API worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        working-directory: worker
+        run: |
+          set -e
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is missing. The worker was not deployed."
+            exit 0
+          fi
+          npx --yes wrangler@4 deploy
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf '%s' "$GEMINI_API_KEY" | npx --yes wrangler@4 secret put GEMINI_API_KEY
+          else
+            echo "::warning::GEMINI_API_KEY is not set. The worker answers 500 until it is added."
+          fi
+
       - name: Bundle the Kokoro voice model
         run: |
           set -e
@@ -102,6 +118,21 @@ jobs:
           printf '{"versionCode": %s, "versionName": "%s"}\n' "$VERSION_CODE" "$VERSION_NAME" > dist/version.json
           cat dist/version.json
 
+      - name: Check the APK for a Gemini key
+        run: |
+          set -e
+          if unzip -p dist/speakly.apk 'classes*.dex' | strings | grep -Eq 'AIza[0-9A-Za-z_-]{30,}'; then
+            echo "::error::A Gemini key pattern was found in the APK."
+            exit 1
+          fi
+          echo "No Gemini key in the APK."
+          if unzip -p dist/speakly.apk 'classes*.dex' | strings | grep -q 'speakly-api.mokatroymonk.workers.dev'; then
+            echo "The proxy URL is in the APK."
+          else
+            echo "::error::The proxy URL is missing from the APK."
+            exit 1
+          fi
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -115,13 +146,13 @@ jobs:
         run: |
           set -e
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            TAG="v0.3"
-            TITLE="Speakly v0.3"
+            TAG="v0.4"
+            TITLE="Speakly v0.4"
           else
             TAG="${GITHUB_REF_NAME}"
             TITLE="Speakly ${GITHUB_REF_NAME}"
           fi
-          NOTES="Speakly v0.3: the Kokoro voice now comes inside the app and works from the first launch, the Gemini key is built in, and new versions update from inside the app. Android 9+."
+          NOTES="Speakly v0.4: the app now talks to a small Speakly proxy instead of holding a Gemini key. The Kokoro voice comes inside the app, and new versions update from inside the app. Android 9+."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/speakly.apk dist/version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
