@@ -78,13 +78,6 @@ function prepareBody(rawBody, withThinkingConfig) {
   return JSON.stringify(root);
 }
 
-/** A 400 that only complains about the thinking settings: retry the same model without them. */
-function rejectedThinkingSettings(status, text) {
-  if (status !== 400) return false;
-  const lower = text.toLowerCase();
-  return lower.includes("thinking");
-}
-
 async function callGemini(model, body, key, deadline) {
   const target = `${GEMINI_BASE}/${model}:generateContent?key=` + encodeURIComponent(key);
   const left = deadline - Date.now();
@@ -168,7 +161,8 @@ export default {
 
     for (const model of MODELS) {
       let result = await callGemini(model, prepareBody(body, true), env.GEMINI_API_KEY, deadline);
-      if (rejectedThinkingSettings(result.status, result.text)) {
+      if (result.status === 400) {
+        // Some models refuse thinkingBudget 0. Ask the same model again without it.
         result = await callGemini(model, prepareBody(body, false), env.GEMINI_API_KEY, deadline);
       }
       if (result.status >= 200 && result.status < 300) {
@@ -184,6 +178,7 @@ export default {
       lastBody = result.text;
       // Busy, missing, too slow or broken: try the next model at once.
       if (
+        result.status === 400 ||
         result.status === 404 ||
         result.status === 408 ||
         result.status === 429 ||
