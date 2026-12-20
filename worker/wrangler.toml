@@ -7,5 +7,9 @@ compatibility_date = "2025-01-01"
 [vars]
 APP_TOKEN = "speakly-app-3f9c1a7d64b2e815"
 
+# Workers AI binding: makes the voice on the edge, with the free daily allowance.
+[ai]
+binding = "AI"
+
 # GEMINI_API_KEY is a Worker secret: npx wrangler secret put GEMINI_API_KEY
 # Never put the key in this file.
