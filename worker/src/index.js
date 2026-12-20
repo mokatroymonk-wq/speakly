@@ -1,9 +1,15 @@
 /**
  * Speakly API proxy.
  *
- * The phone app sends the same JSON body it used to send to Gemini, plus the app token.
- * This worker adds the Gemini key (a Worker secret) and forwards the request.
- * The key never reaches the APK.
+ * The app sends JSON with the app token. This worker adds the Gemini key and calls Gemini.
+ * It also makes the voice: the app sends one sentence, the worker returns ready-to-play audio.
+ * The keys never reach the APK.
+ *
+ * Routes:
+ *   GET  /                 health check
+ *   POST /v1/generate      one full JSON answer from Gemini (summary, placement, fallback)
+ *   POST /v1/chat          the answer as plain text, sent piece by piece as Gemini writes it
+ *   POST /v1/tts           WAV audio for one sentence (Cloudflare Workers AI voice)
  *
  * Speed rules:
  * - The fastest model goes first.
@@ -25,13 +31,33 @@ const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const ATTEMPT_TIMEOUT_MS = 6 * 1000;
 // Give up on the whole request after this long, so the app shows its error, not a hang.
 const TOTAL_TIMEOUT_MS = 20 * 1000;
+// Wait this long for the first byte of a streaming answer before trying the next model.
+const STREAM_START_TIMEOUT_MS = 8 * 1000;
 // Models that answered 400 to the thinking setting. The worker remembers them.
 const noThinkingModels = new Set();
 // Short answers finish faster. 1024 tokens is enough for the reply, correction and new words.
 const MAX_OUTPUT_TOKENS = 1024;
 
-// Simple limit per IP: 30 requests a minute. Normal use stays far below it.
-const LIMIT_PER_MINUTE = 30;
+// Voice models, best first. Both return raw audio, so the app can play while it downloads.
+const VOICE_MODELS = ["@cf/deepgram/aura-2-en", "@cf/deepgram/aura-1"];
+// Aura-1 has its own speaker names. A voice from another model is rejected.
+const AURA1_SPEAKERS = {
+  luna: "luna",
+  arcas: "arcas",
+  asteria: "asteria",
+  draco: "orion",
+  orion: "orion",
+  athena: "athena",
+  hera: "hera",
+  zeus: "zeus",
+  apollo: "orion",
+  juno: "hera",
+};
+const VOICE_SAMPLE_RATE = 24000;
+const MAX_TTS_CHARS = 1200;
+
+// Simple limit per IP: 60 requests a minute. Normal use stays far below it.
+const LIMIT_PER_MINUTE = 60;
 const WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 300 * 1024;
 const buckets = new Map();
@@ -116,6 +142,178 @@ async function callGemini(model, body, key, deadline) {
   }
 }
 
+/** Read the text out of one Gemini server-sent event. */
+function eventText(event) {
+  for (const line of event.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(data);
+      const parts = (parsed.candidates && parsed.candidates[0] &&
+        parsed.candidates[0].content && parsed.candidates[0].content.parts) || [];
+      let out = "";
+      for (const part of parts) {
+        if (!part.thought && typeof part.text === "string") out += part.text;
+      }
+      return out;
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/** Pass the Gemini stream on as plain text, so the app can read the first words at once. */
+function textStream(response) {
+  return new ReadableStream({
+    async start(controller) {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const reader = response.body.getReader();
+      let buffer = "";
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          let index;
+          while ((index = buffer.indexOf("\n\n")) >= 0) {
+            const text = eventText(buffer.slice(0, index));
+            buffer = buffer.slice(index + 2);
+            if (text) controller.enqueue(encoder.encode(text));
+          }
+        }
+        const text = eventText(buffer.replace(/\r\n/g, "\n"));
+        if (text) controller.enqueue(encoder.encode(text));
+      } catch {
+        // The connection dropped. Keep what the learner already has.
+      }
+      try {
+        controller.close();
+      } catch {
+        // Already closed.
+      }
+    },
+  });
+}
+
+async function openStream(model, body, key) {
+  const target = `${GEMINI_BASE}/${model}:streamGenerateContent?alt=sse&key=` +
+    encodeURIComponent(key);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), STREAM_START_TIMEOUT_MS);
+  try {
+    const response = await fetch(target, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      signal: controller.signal,
+    });
+    return { response, controller };
+  } catch {
+    return { response: null, controller };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleStream(rawBody, key, deadline) {
+  let lastStatus = 503;
+  for (const model of MODELS) {
+    if (Date.now() >= deadline) break;
+    const withThinking = !noThinkingModels.has(model);
+    const opened = await openStream(model, prepareBody(rawBody, withThinking), key);
+    const response = opened.response;
+    if (!response) {
+      lastStatus = 504;
+      continue;
+    }
+    if (response.status === 400 && withThinking) {
+      // This model refuses thinkingBudget 0. Remember that and ask again without it.
+      noThinkingModels.add(model);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Nothing to cancel.
+      }
+      continue;
+    }
+    if (!response.ok || !response.body) {
+      lastStatus = response.status;
+      try {
+        await response.text();
+      } catch {
+        // Body already gone.
+      }
+      continue;
+    }
+    return new Response(textStream(response), {
+      status: 200,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "x-speakly-model": model,
+      },
+    });
+  }
+  const status = lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus;
+  return jsonResponse(geminiError("UNAVAILABLE", "No model answered."), status);
+}
+
+/** One sentence of audio. The app plays it as soon as the bytes arrive. */
+async function handleTts(env, body) {
+  if (!env.AI) {
+    return jsonResponse(
+      geminiError("FAILED_PRECONDITION", "The AI binding is not set on the worker."),
+      500,
+    );
+  }
+  let text = "";
+  let speaker = "luna";
+  try {
+    const payload = JSON.parse(body);
+    text = typeof payload.text === "string" ? payload.text.trim() : "";
+    if (typeof payload.speaker === "string" && payload.speaker.trim()) {
+      speaker = payload.speaker.trim().toLowerCase();
+    }
+  } catch {
+    return jsonResponse(geminiError("INVALID_ARGUMENT", "Body is not JSON."), 400);
+  }
+  if (!text) {
+    return jsonResponse(geminiError("INVALID_ARGUMENT", "Text is empty."), 400);
+  }
+  text = text.slice(0, MAX_TTS_CHARS);
+
+  for (const model of VOICE_MODELS) {
+    const name = model === "@cf/deepgram/aura-1"
+      ? (AURA1_SPEAKERS[speaker] || "luna")
+      : speaker;
+    try {
+      const audio = await env.AI.run(model, {
+        text,
+        speaker: name,
+        encoding: "linear16",
+        container: "wav",
+        sample_rate: VOICE_SAMPLE_RATE,
+      }, { returnRawResponse: true });
+      if (!audio || !audio.ok || !audio.body) continue;
+      return new Response(audio.body, {
+        status: 200,
+        headers: {
+          "content-type": "audio/wav",
+          "cache-control": "no-store",
+          "x-speakly-voice": `${model}:${name}`,
+        },
+      });
+    } catch {
+      // Try the next voice model.
+    }
+  }
+  return jsonResponse(geminiError("UNAVAILABLE", "The voice is not available."), 503);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -132,13 +330,6 @@ export default {
       return jsonResponse(geminiError("UNAUTHENTICATED", "Bad app token."), 401);
     }
 
-    if (!env.GEMINI_API_KEY) {
-      return jsonResponse(
-        geminiError("FAILED_PRECONDITION", "GEMINI_API_KEY is not set on the worker."),
-        500,
-      );
-    }
-
     const ip = request.headers.get("cf-connecting-ip") || url.hostname;
     if (!allowRequest(ip)) {
       return jsonResponse(
@@ -151,6 +342,18 @@ export default {
     if (body.length > MAX_BODY_BYTES) {
       return jsonResponse(geminiError("INVALID_ARGUMENT", "Request body is too large."), 413);
     }
+
+    if (url.pathname === "/v1/tts") {
+      return handleTts(env, body);
+    }
+
+    if (!env.GEMINI_API_KEY) {
+      return jsonResponse(
+        geminiError("FAILED_PRECONDITION", "GEMINI_API_KEY is not set on the worker."),
+        500,
+      );
+    }
+
     try {
       JSON.parse(body);
     } catch {
@@ -158,6 +361,11 @@ export default {
     }
 
     const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+
+    if (url.pathname === "/v1/chat") {
+      return handleStream(body, env.GEMINI_API_KEY, deadline);
+    }
+
     let lastStatus = 503;
     let lastBody = "";
     const attempts = [];
