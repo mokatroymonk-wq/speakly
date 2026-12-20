@@ -31,6 +31,7 @@ import com.speakly.app.domain.SpeechConfidence
 import com.speakly.app.speech.KokoroFallback
 import com.speakly.app.speech.SpeechRecognizerManager
 import com.speakly.app.speech.TtsManager
+import com.speakly.app.service.SessionService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +80,7 @@ data class ChatUiState(
 class ChatViewModel(application: Application) : ViewModel() {
 
     private val repo = AppRepository.get(application)
+    private val appContext = application.applicationContext
     private val gemini = GeminiService()
     private val tts = TtsManager(application)
     private val recognizer = SpeechRecognizerManager(application)
@@ -125,6 +127,8 @@ class ChatViewModel(application: Application) : ViewModel() {
         dueWordsAtStart = LiveWords.due(repo.loadWords(), sessionStartedAt, 8)
         isFirstSession = repo.loadSessions().isEmpty()
         _state.update { it.copy(micAvailable = recognizer.isAvailable()) }
+        // The conversation stays alive while the screen is off.
+        SessionService.start(appContext)
         val greeting = "Hi! I'm Speakly. Let's have a quick chat. How are you today?"
         _state.update {
             it.copy(
@@ -294,11 +298,13 @@ class ChatViewModel(application: Application) : ViewModel() {
         if (snapshot.turns == 0) {
             stopSpeech()
             recognizer.cancel()
+            SessionService.stop(appContext)
             _state.update { it.copy(closedWithoutSession = true) }
             return
         }
         stopSpeech()
         recognizer.cancel()
+        SessionService.stop(appContext)
         _state.update { it.copy(phase = ChatPhase.SUMMARIZING, notice = null) }
         viewModelScope.launch {
             val endedAt = System.currentTimeMillis()
@@ -363,6 +369,7 @@ class ChatViewModel(application: Application) : ViewModel() {
     }
 
     override fun onCleared() {
+        SessionService.stop(appContext)
         tts.shutdown()
         recognizer.destroy()
         super.onCleared()
