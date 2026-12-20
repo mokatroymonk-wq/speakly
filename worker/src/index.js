@@ -7,8 +7,8 @@
  *
  * Routes:
  *   GET  /                 health check
- *   POST /v1/generate      one full JSON answer from Gemini (summary, placement, fallback)
- *   POST /v1/chat          the answer as plain text, sent piece by piece as Gemini writes it
+ *   POST /v1/generate      the Gemini JSON answer (summary, placement)
+ *   POST /v1/chat          the answer as plain text (the reply JSON), ready to read and speak
  *   POST /v1/tts           WAV audio for one sentence (Cloudflare Workers AI voice)
  *
  * Speed rules:
@@ -31,8 +31,6 @@ const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const ATTEMPT_TIMEOUT_MS = 6 * 1000;
 // Give up on the whole request after this long, so the app shows its error, not a hang.
 const TOTAL_TIMEOUT_MS = 20 * 1000;
-// Wait this long for the first byte of a streaming answer before trying the next model.
-const STREAM_START_TIMEOUT_MS = 8 * 1000;
 // Models that answered 400 to the thinking setting. The worker remembers them.
 const noThinkingModels = new Set();
 // Short answers finish faster. 1024 tokens is enough for the reply, correction and new words.
@@ -142,163 +140,28 @@ async function callGemini(model, body, key, deadline) {
   }
 }
 
-/** Read the text out of one Gemini server-sent event. */
-function eventText(event) {
-  for (const line of event.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("data:")) continue;
-    const data = trimmed.slice(5).trim();
-    if (!data || data === "[DONE]") continue;
-    try {
-      const parsed = JSON.parse(data);
-      const parts = (parsed.candidates && parsed.candidates[0] &&
-        parsed.candidates[0].content && parsed.candidates[0].content.parts) || [];
-      let out = "";
-      for (const part of parts) {
-        if (!part.thought && typeof part.text === "string") out += part.text;
-      }
-      return out;
-    } catch {
-      return "";
-    }
-  }
-  return "";
-}
-
-/** Pass the Gemini stream on as plain text, so the app can read the first words at once. */
-function textStream(response) {
-  return new ReadableStream({
-    async start(controller) {
-      const encoder = new TextEncoder();
-      const decoder = new TextDecoder();
-      const reader = response.body.getReader();
-      let buffer = "";
-      try {
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-          let index;
-          while ((index = buffer.indexOf("\n\n")) >= 0) {
-            const text = eventText(buffer.slice(0, index));
-            buffer = buffer.slice(index + 2);
-            if (text) controller.enqueue(encoder.encode(text));
-          }
-        }
-        const text = eventText(buffer.replace(/\r\n/g, "\n"));
-        if (text) controller.enqueue(encoder.encode(text));
-      } catch {
-        // The connection dropped. Keep what the learner already has.
-      }
-      try {
-        controller.close();
-      } catch {
-        // Already closed.
-      }
-    },
-  });
-}
-
-async function openStream(model, body, key) {
-  const target = `${GEMINI_BASE}/${model}:streamGenerateContent?alt=sse&key=` +
-    encodeURIComponent(key);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), STREAM_START_TIMEOUT_MS);
-  try {
-    const response = await fetch(target, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-      signal: controller.signal,
-    });
-    return { response, error: "" };
-  } catch (e) {
-    return { response: null, error: String(e && e.message ? e.message : e) };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** One full answer, not streamed. Used when the stream cannot start at all. */
-async function plainAnswer(rawBody, key) {
-  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+/** The first answer from the first model that answers. */
+async function answer(rawBody, key, deadline) {
+  const attempts = [];
+  let lastStatus = 503;
+  let lastText = "";
   for (const model of MODELS) {
     if (Date.now() >= deadline) break;
     const withThinking = !noThinkingModels.has(model);
     let result = await callGemini(model, prepareBody(rawBody, withThinking), key, deadline);
     if (result.status === 400 && withThinking) {
+      // This model refuses thinkingBudget 0. Remember that and ask again without it.
       noThinkingModels.add(model);
       result = await callGemini(model, prepareBody(rawBody, false), key, deadline);
     }
-    if (result.status >= 200 && result.status < 300 && result.text) {
-      return { model, text: result.text };
+    attempts.push(`${model}:${result.status}`);
+    if (result.status >= 200 && result.status < 300) {
+      return { model, text: result.text, status: 200, attempts };
     }
+    lastStatus = result.status;
+    lastText = result.text;
   }
-  return null;
-}
-
-async function handleStream(rawBody, key, deadline) {
-  const notes = [];
-  let lastStatus = 503;
-  for (const model of MODELS) {
-    if (Date.now() >= deadline) break;
-    const withThinking = !noThinkingModels.has(model);
-    const opened = await openStream(model, prepareBody(rawBody, withThinking), key);
-    const response = opened.response;
-    if (!response) {
-      notes.push(`${model}:net:${opened.error.slice(0, 80)}`);
-      lastStatus = 504;
-      continue;
-    }
-    if (response.status === 400 && withThinking) {
-      // This model refuses thinkingBudget 0. Remember that and ask again without it.
-      noThinkingModels.add(model);
-      notes.push(`${model}:400-thinking`);
-      try {
-        await response.body?.cancel();
-      } catch {
-        // Nothing to cancel.
-      }
-      continue;
-    }
-    if (!response.ok || !response.body) {
-      lastStatus = response.status;
-      notes.push(`${model}:${response.status}`);
-      try {
-        await response.text();
-      } catch {
-        // Body already gone.
-      }
-      continue;
-    }
-    return new Response(textStream(response), {
-      status: 200,
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-        "x-speakly-model": model,
-      },
-    });
-  }
-
-  // The stream is not available right now. One full answer still reaches the app,
-  // and the app reads it the same way.
-  const plain = await plainAnswer(rawBody, key);
-  if (plain) {
-    return new Response(plain.text, {
-      status: 200,
-      headers: {
-        "content-type": "text/plain; charset=utf-8",
-        "cache-control": "no-store",
-        "x-speakly-model": `${plain.model}:plain`,
-      },
-    });
-  }
-  const status = lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus;
-  return jsonResponse(
-    geminiError("UNAVAILABLE", `No model answered. ${notes.join(", ")}`),
-    status,
-  );
+  return { model: "", text: lastText, status: lastStatus, attempts };
 }
 
 /** One sentence of audio. The app plays it as soon as the bytes arrive. */
@@ -400,68 +263,41 @@ export default {
     }
 
     const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+    const result = await answer(body, env.GEMINI_API_KEY, deadline);
 
-    if (url.pathname === "/v1/chat") {
-      return handleStream(body, env.GEMINI_API_KEY, deadline);
-    }
-
-    let lastStatus = 503;
-    let lastBody = "";
-    const attempts = [];
-
-    for (const model of MODELS) {
-      if (Date.now() >= deadline) break;
-      const withThinking = !noThinkingModels.has(model);
-      let result = await callGemini(
-        model,
-        prepareBody(body, withThinking),
-        env.GEMINI_API_KEY,
-        deadline,
-      );
-      if (result.status === 400 && withThinking) {
-        // This model refuses thinkingBudget 0. Remember that and ask again without it.
-        noThinkingModels.add(model);
-        result = await callGemini(model, prepareBody(body, false), env.GEMINI_API_KEY, deadline);
-      }
-      attempts.push(`${model}:${result.status}`);
-      if (result.status >= 200 && result.status < 300) {
-        return new Response(result.text, {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            "cache-control": "no-store",
-            "x-speakly-model": model,
-          },
-        });
-      }
-      lastStatus = result.status;
-      lastBody = result.text;
-      // Busy, missing, too slow or broken: try the next model at once.
-      if (
-        result.status === 400 ||
-        result.status === 404 ||
-        result.status === 408 ||
-        result.status === 429 ||
-        result.status === 504 ||
-        result.status >= 500
-      ) {
-        continue;
-      }
-      // Other errors belong to this request, not to the model choice.
-      return new Response(result.text, {
-        status: result.status,
-        headers: { "content-type": "application/json; charset=utf-8" },
+    if (result.status < 200 || result.status >= 300) {
+      const status = result.status >= 500 || result.status === 429 || result.status === 504
+        ? 503
+        : result.status;
+      const failure = result.text || JSON.stringify(geminiError("UNAVAILABLE", "No model answered."));
+      return new Response(failure, {
+        status,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-speakly-attempts": result.attempts.join(","),
+        },
       });
     }
 
-    const failure = lastBody
-      ? lastBody
-      : JSON.stringify(geminiError("UNAVAILABLE", "No model answered."));
-    return new Response(failure, {
-      status: lastStatus >= 500 || lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus,
+    if (url.pathname === "/v1/chat") {
+      // Plain text: the app reads the reply and speaks it at once.
+      return new Response(result.text, {
+        status: 200,
+        headers: {
+          "content-type": "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          "x-speakly-model": result.model,
+        },
+      });
+    }
+
+    return new Response(result.text, {
+      status: 200,
       headers: {
         "content-type": "application/json; charset=utf-8",
-        "x-speakly-attempts": attempts.join(","),
+        "cache-control": "no-store",
+        "x-speakly-model": result.model,
       },
     });
   },
