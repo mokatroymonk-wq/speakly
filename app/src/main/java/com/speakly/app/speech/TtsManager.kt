@@ -12,14 +12,16 @@ import java.util.Locale
 enum class KokoroFallback { NOT_DOWNLOADED, UNSUPPORTED, FAILED }
 
 /**
- * The app voice. Kokoro (on-device neural voice) is the main voice.
- * Android TextToSpeech is the automatic fallback when the Kokoro model is missing
- * or cannot run on this device.
+ * The app voice.
+ * The server voice is the main voice: it starts in about a second.
+ * Kokoro (on-device neural voice) and then Android TextToSpeech are the fallbacks when the
+ * server cannot answer or is not reachable.
  */
 class TtsManager(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val kokoro = KokoroTts(appContext)
+    private val server = ServerTts()
 
     // Android TextToSpeech state (fallback voice).
     private var tts: TextToSpeech? = null
@@ -87,8 +89,10 @@ class TtsManager(context: Context) {
         VoiceSelector.hasExactMatch(availableVoices(), accent, gender)
 
     /**
-     * Speaks [text] with Kokoro when the model is on the device, otherwise with Android TTS.
-     * [onFallback] runs on the main thread when the app has to use the Android voice instead of Kokoro.
+     * Speaks [text] with the server voice. When the server cannot answer, Kokoro speaks it on the
+     * device, and Android TTS is the last fallback.
+     * [onFallback] runs on the main thread when the app has to use the Android voice instead of
+     * Kokoro.
      */
     fun speak(
         text: String,
@@ -98,6 +102,40 @@ class TtsManager(context: Context) {
         onDone: () -> Unit,
         onUnavailable: () -> Unit,
         onFallback: ((KokoroFallback) -> Unit)? = null
+    ) {
+        if (text.isBlank()) {
+            onDone()
+            return
+        }
+        kokoro.stop()
+        val started = server.speak(
+            text = text,
+            speaker = ServerVoices.speaker(accent, gender),
+            rate = rate,
+            onDone = onDone,
+            onFailed = {
+                speakOnDevice(text, accent, gender, rate, onDone, onUnavailable, onFallback)
+            }
+        )
+        if (started) {
+            stopAndroid()
+            currentDone = null
+            currentUnavailable = null
+            pending = null
+            return
+        }
+        speakOnDevice(text, accent, gender, rate, onDone, onUnavailable, onFallback)
+    }
+
+    /** Kokoro first, Android TTS last. Used when the server voice is not available. */
+    private fun speakOnDevice(
+        text: String,
+        accent: Accent,
+        gender: VoiceGender,
+        rate: Float,
+        onDone: () -> Unit,
+        onUnavailable: () -> Unit,
+        onFallback: ((KokoroFallback) -> Unit)?
     ) {
         if (text.isBlank()) {
             onDone()
@@ -179,11 +217,13 @@ class TtsManager(context: Context) {
     }
 
     fun stop() {
+        server.stop()
         kokoro.stop()
         stopAndroid()
     }
 
     fun shutdown() {
+        server.shutdown()
         kokoro.shutdown()
         stopAndroid()
         try {
