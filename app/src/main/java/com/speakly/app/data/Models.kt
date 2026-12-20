@@ -67,7 +67,7 @@ data class UserProfile(
 data class AppSettings(
     val voiceGender: VoiceGender = VoiceGender.FEMALE,
     val accent: Accent = Accent.US,
-    val speechRate: Float = 0.9f
+    val speechRate: Float = 1.0f
 )
 
 /** A word the learner met in a chat. It comes back in new sentences the next day. */
