@@ -13,6 +13,7 @@ import com.speakly.app.ai.PromptBuilder
 import com.speakly.app.ai.ResponseParser
 import com.speakly.app.ai.SessionFactory
 import com.speakly.app.ai.SessionSummary
+import com.speakly.app.ai.StreamingReply
 import com.speakly.app.data.AppRepository
 import com.speakly.app.data.AppSettings
 import com.speakly.app.data.ChatTurn
@@ -98,6 +99,16 @@ class ChatViewModel(application: Application) : ViewModel() {
     private var kokoroNoticeShown = false
     private var nextId = 1L
 
+    // The reply as it arrives: the text is shown at once and spoken sentence by sentence.
+    private var liveReplyText = ""
+    private var liveMessageId = 0L
+    private var speechBuffer = ""
+    private val speechQueue = ArrayDeque<String>()
+    private var speechRunning = false
+    private var speechStartedForReply = false
+    // A newer question makes the answer of an older one useless.
+    private var replyGeneration = 0
+
     init {
         tts.init()
         recognizer.onPartial = { text -> _state.update { it.copy(partialText = text) } }
@@ -153,7 +164,7 @@ class ChatViewModel(application: Application) : ViewModel() {
             }
             return
         }
-        tts.stop()
+        stopSpeech()
         listenStartedAt = SystemClock.elapsedRealtime()
         _state.update {
             it.copy(
@@ -171,7 +182,7 @@ class ChatViewModel(application: Application) : ViewModel() {
     }
 
     fun stopSpeaking() {
-        tts.stop()
+        stopSpeech()
         _state.update { if (it.phase == ChatPhase.SPEAKING) it.copy(phase = ChatPhase.IDLE) else it }
     }
 
@@ -202,7 +213,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         if (text.isEmpty()) return
         val phase = _state.value.phase
         if (phase == ChatPhase.THINKING || phase == ChatPhase.SUMMARIZING) return
-        tts.stop()
+        stopSpeech()
         _state.update {
             it.copy(
                 phase = ChatPhase.THINKING,
@@ -281,12 +292,12 @@ class ChatViewModel(application: Application) : ViewModel() {
         val snapshot = _state.value
         if (snapshot.phase == ChatPhase.SUMMARIZING) return
         if (snapshot.turns == 0) {
-            tts.stop()
+            stopSpeech()
             recognizer.cancel()
             _state.update { it.copy(closedWithoutSession = true) }
             return
         }
-        tts.stop()
+        stopSpeech()
         recognizer.cancel()
         _state.update { it.copy(phase = ChatPhase.SUMMARIZING, notice = null) }
         viewModelScope.launch {
@@ -356,174 +367,3 @@ class ChatViewModel(application: Application) : ViewModel() {
         recognizer.destroy()
         super.onCleared()
     }
-
-    private fun handleSpeechResult(result: SpeechRecognizerManager.SpeechResult) {
-        val elapsed = (SystemClock.elapsedRealtime() - listenStartedAt).coerceAtLeast(0L)
-        val assessment = SpeechConfidence.assess(
-            text = result.text,
-            confidence = result.confidence,
-            alternatives = result.alternatives,
-            fromVoice = true,
-            firstSession = isFirstSession
-        )
-        if (assessment.unclear) {
-            _state.update {
-                it.copy(
-                    phase = ChatPhase.IDLE,
-                    partialText = "",
-                    pendingSpeech = null,
-                    notice = ErrorMessages.SPEECH_UNCLEAR,
-                    speakingMs = it.speakingMs + elapsed
-                )
-            }
-            return
-        }
-        if (assessment.needsConfirm) {
-            _state.update {
-                it.copy(
-                    phase = ChatPhase.IDLE,
-                    partialText = "",
-                    pendingSpeech = result.text,
-                    notice = ErrorMessages.CONFIRM_SPEECH_HINT,
-                    speakingMs = it.speakingMs + elapsed
-                )
-            }
-            return
-        }
-        _state.update {
-            it.copy(
-                phase = ChatPhase.IDLE,
-                partialText = "",
-                pendingSpeech = null,
-                notice = null,
-                speakingMs = it.speakingMs + elapsed
-            )
-        }
-        submitUserText(result.text)
-    }
-
-    private fun handleSpeechFailure(failure: SpeechRecognizerManager.Failure) {
-        _state.update {
-            it.copy(phase = ChatPhase.IDLE, partialText = "", notice = failure.messageAr)
-        }
-    }
-
-    private fun requestReply(text: String) {
-        _state.update { it.copy(phase = ChatPhase.THINKING) }
-        viewModelScope.launch {
-            val history = _state.value.messages
-                .filter { it.includeInHistory && (it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT) }
-                .dropLast(1)
-                .map { ChatTurn(if (it.role == ChatRole.USER) "user" else "model", it.text) }
-                .takeLast(20)
-            val mode = _state.value.mode
-            val systemPrompt = PromptBuilder.chatSystemPrompt(
-                profile = profile,
-                mode = mode,
-                dueWords = dueWordsAtStart,
-                recentSessions = repo.loadSessions().takeLast(5),
-                now = System.currentTimeMillis()
-            )
-            try {
-                val raw = gemini.generate(systemPrompt, history, text)
-                val reply = ResponseParser.parseChatReply(raw)
-                applyReply(reply, mode, text)
-            } catch (e: GeminiException) {
-                showError(e, text)
-            } catch (e: Exception) {
-                showError(GeminiException(GeminiErrorKind.NETWORK), text)
-            }
-        }
-    }
-
-    private fun applyReply(reply: ChatReply, mode: SessionMode, userText: String) {
-        val now = System.currentTimeMillis()
-        val existingWords = repo.loadWords()
-        val existingKeys = existingWords.map { it.word.trim().lowercase() }.toSet()
-        val addedKeys = if (reply.newWords.isNotEmpty()) {
-            val incoming = reply.newWords.map { LiveWordFactory.create(it, now) }
-            repo.saveWords(LiveWords.merge(existingWords, incoming, now))
-            for (word in reply.newWords) {
-                sessionNewWords.putIfAbsent(word.word.lowercase(), word)
-            }
-            CorrectionGuard.keysAddedByReply(reply.newWords.map { it.word }, existingKeys)
-        } else {
-            emptyList()
-        }
-        val showCorrection = mode == SessionMode.NORMAL && reply.correctionCertain && reply.correction.isNotBlank()
-        val noteAr = reply.correctionNoteAr.ifEmpty { reply.correction }
-        if (showCorrection && reply.mistakeTag != MistakeTags.NONE) {
-            sessionNotes[reply.mistakeTag] = MistakeNote(
-                tag = reply.mistakeTag,
-                titleAr = MistakeTags.titleFor(reply.mistakeTag),
-                noteAr = noteAr,
-                said = userText,
-                better = reply.correction
-            )
-        }
-        val message = UiMessage(
-            id = nextId++,
-            role = ChatRole.ASSISTANT,
-            text = reply.reply,
-            arabicHint = reply.arabicHint,
-            correction = if (showCorrection) reply.correction else "",
-            correctionNoteAr = if (showCorrection) reply.correctionNoteAr else "",
-            correctionTag = if (showCorrection) reply.mistakeTag else "",
-            repliedToUserText = userText,
-            addedNewWordKeys = addedKeys,
-            newWords = reply.newWords
-        )
-        _state.update { it.copy(messages = it.messages + message) }
-        speak(reply.reply)
-    }
-
-    private fun speak(text: String) {
-        _state.update { it.copy(phase = ChatPhase.SPEAKING) }
-        tts.speak(
-            text = text,
-            accent = settings.accent,
-            gender = settings.voiceGender,
-            rate = settings.speechRate,
-            onDone = {
-                _state.update {
-                    if (it.phase == ChatPhase.SPEAKING) it.copy(phase = ChatPhase.IDLE) else it
-                }
-            },
-            onUnavailable = {
-                _state.update {
-                    it.copy(
-                        phase = if (it.phase == ChatPhase.SPEAKING) ChatPhase.IDLE else it.phase,
-                        notice = ErrorMessages.TTS_UNAVAILABLE
-                    )
-                }
-            },
-            onFallback = { reason ->
-                if (!kokoroNoticeShown) {
-                    kokoroNoticeShown = true
-                    val noticeText = when (reason) {
-                        KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_PREPARING
-                        KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
-                        KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
-                    }
-                    _state.update { it.copy(notice = noticeText) }
-                }
-            }
-        )
-    }
-
-    private fun showError(error: GeminiException, retryText: String) {
-        val message = UiMessage(
-            id = nextId++,
-            role = ChatRole.ERROR,
-            text = ErrorMessages.messageFor(error.kind),
-            retryText = retryText,
-            includeInHistory = false
-        )
-        _state.update {
-            it.copy(
-                messages = it.messages + message,
-                phase = ChatPhase.IDLE
-            )
-        }
-    }
-}
