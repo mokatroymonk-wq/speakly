@@ -25,7 +25,7 @@ class GeminiService {
 
     private companion object {
         /** Longest wait before the first word of a streamed answer. */
-        const val FIRST_BYTE_TIMEOUT_MS = 4_000L
+        const val FIRST_BYTE_TIMEOUT_MS = 6_000L
     }
 
     suspend fun generate(
