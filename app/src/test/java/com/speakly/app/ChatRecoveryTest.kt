@@ -26,7 +26,7 @@ class ChatRecoveryTest {
               "content": {
                 "parts": [
                   {
-                    "text": "{\"reply\": \"That's great! What did you learn at school?\", \"arabic_hint\": \"للتحدث عن الماضي استخدم went.\", \"correction\": \"I went to school yesterday.\", \"correction_note_ar\": \"كلمة go في الماضي تصبح went.\", \"mistake_tag\": \"grammar\", \"correction_certain\": true, \"new_words\": [{\"word\": \"went\", \"meaning_ar\": \"راح\", \"example\": \"I went to school.\"}], \"retry_expected\": false}",
+                    "text": "{\"reply\": \"That's great! What did you learn at school?\", \"arabic_hint\": \"للتحدث عن الماضي استخدم went.\", \"correction\": \"I went to school yesterday.\", \"correction_note_ar\": \"كلمة go في الماضي تصبح went.\", \"mistake_tag\": \"past_tense\", \"correction_certain\": true, \"new_words\": [{\"word\": \"went\", \"meaning_ar\": \"راح\", \"example\": \"I went to school.\"}], \"retry_expected\": false}",
                     "thoughtSignature": "EqQBCqEB"
                   }
                 ],
@@ -43,7 +43,7 @@ class ChatRecoveryTest {
         val reply = ResponseParser.parseChatReply(envelope)
         assertEquals("That's great! What did you learn at school?", reply.reply)
         assertEquals("I went to school yesterday.", reply.correction)
-        assertEquals("grammar", reply.mistakeTag)
+        assertEquals("past_tense", reply.mistakeTag)
         assertEquals(1, reply.newWords.size)
         assertEquals("went", reply.newWords.first().word)
     }
