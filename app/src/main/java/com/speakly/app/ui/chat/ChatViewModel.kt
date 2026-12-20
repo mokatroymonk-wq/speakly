@@ -235,6 +235,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         requestReply(text)
     }
 
+    /** The same sentence is sent again, with the same history. Nothing new is added to the chat. */
     fun retry(retryText: String) {
         val phase = _state.value.phase
         if (phase == ChatPhase.THINKING || phase == ChatPhase.SUMMARIZING) return
@@ -445,24 +446,68 @@ class ChatViewModel(application: Application) : ViewModel() {
             startReplyStream()
             val gen = ++replyGeneration
             val raw = StringBuilder()
+            var failure: GeminiException? = null
             try {
                 gemini.streamChat(systemPrompt, history, text).collect { piece ->
                     if (gen != replyGeneration) return@collect
                     raw.append(piece)
                     onReplyPiece(raw.toString())
                 }
-                if (gen != replyGeneration) return@launch
-                finishReply(raw.toString(), mode, text)
             } catch (e: GeminiException) {
-                if (raw.isNotEmpty()) finishReply(raw.toString(), mode, text) else showError(e, text)
+                failure = e
             } catch (e: Exception) {
-                if (raw.isNotEmpty()) {
-                    finishReply(raw.toString(), mode, text)
-                } else {
-                    showError(GeminiException(GeminiErrorKind.NETWORK), text)
-                }
+                failure = GeminiException(GeminiErrorKind.NETWORK)
+            }
+            if (gen != replyGeneration) return@launch
+            // A full answer that already arrived is used even when the link broke after it.
+            if (raw.isNotEmpty() && finishReply(raw.toString(), mode, text)) return@launch
+            finishWithFallback(
+                gen = gen,
+                systemPrompt = systemPrompt,
+                history = history,
+                userText = text,
+                first = failure ?: GeminiException(GeminiErrorKind.BAD_RESPONSE)
+            )
+        }
+    }
+
+    /**
+     * The streaming answer failed. Ask once more in the other way before an error is shown,
+     * so one busy model does not stop the conversation.
+     */
+    private suspend fun finishWithFallback(
+        gen: Int,
+        systemPrompt: String,
+        history: List<ChatTurn>,
+        userText: String,
+        first: GeminiException
+    ) {
+        var failure = first
+        val second = try {
+            gemini.generate(systemPrompt, history, userText)
+        } catch (e: GeminiException) {
+            // The second answer failed too. Its reason is the more useful one.
+            failure = e
+            null
+        } catch (e: Exception) {
+            null
+        }
+        if (gen != replyGeneration) return
+        val reply = second?.let { text ->
+            try {
+                ResponseParser.parseChatReply(text)
+            } catch (e: Exception) {
+                null
             }
         }
+        if (reply != null && reply.reply.isNotBlank()) {
+            removeLiveReply()
+            applyPlainReply(reply.reply, userText)
+            speak(reply.reply)
+            return
+        }
+        removeLiveReply()
+        showError(failure, userText)
     }
 
     private fun startReplyStream() {
@@ -513,8 +558,9 @@ class ChatViewModel(application: Application) : ViewModel() {
     /**
      * The stream is done. The JSON is read for the correction and the new words, the last
      * sentence is spoken, and the message is finished.
+     * Returns false when nothing usable arrived, so the caller can ask again.
      */
-    private fun finishReply(raw: String, mode: SessionMode, userText: String) {
+    private fun finishReply(raw: String, mode: SessionMode, userText: String): Boolean {
         val reply = try {
             ResponseParser.parseChatReply(raw)
         } catch (e: Exception) {
@@ -525,9 +571,8 @@ class ChatViewModel(application: Application) : ViewModel() {
         } else if (liveReplyText.isNotBlank()) {
             applyPlainReply(liveReplyText.trim(), userText)
         } else {
-            removeLiveReply()
-            showError(GeminiException(GeminiErrorKind.BAD_RESPONSE), userText)
-            return
+            // Nothing usable arrived: the caller asks again in the other way.
+            return false
         }
         val tail = speechBuffer.trim()
         speechBuffer = ""
@@ -536,6 +581,7 @@ class ChatViewModel(application: Application) : ViewModel() {
             val fallback = if (reply != null && reply.reply.isNotBlank()) reply.reply else liveReplyText
             queueSpeech(fallback)
         }
+        return true
     }
 
     private fun removeLiveReply() {
