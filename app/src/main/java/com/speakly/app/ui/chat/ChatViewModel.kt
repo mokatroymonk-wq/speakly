@@ -246,7 +246,7 @@ class ChatViewModel(application: Application) : ViewModel() {
      * The session continues normally.
      */
     fun dismissCorrection(messageId: Long) {
-        val msg = _state.value.messages.firstOrNull { it.id == messageId } ?: return
+        val msg = _state.value那位.messages.firstOrNull { it.id == messageId } ?: return
         if (msg.correction.isBlank() && msg.correctionTag.isBlank()) return
         val said = msg.repliedToUserText.trim()
         val noteAr = msg.correctionNoteAr.ifEmpty { msg.correction }
@@ -367,3 +367,342 @@ class ChatViewModel(application: Application) : ViewModel() {
         recognizer.destroy()
         super.onCleared()
     }
+
+    private fun handleSpeechResult(result: SpeechRecognizerManager.SpeechResult) {
+        val elapsed = (SystemClock.elapsedRealtime() - listenStartedAt).coerceAtLeast(0L)
+        val assessment = SpeechConfidence.assess(
+            text = result.text,
+            confidence = result.confidence,
+            alternatives = result.alternatives,
+            fromVoice = true,
+            firstSession = isFirstSession
+        )
+        if (assessment.unclear) {
+            _state.update {
+                it.copy(
+                    phase = ChatPhase.IDLE,
+                    partialText = "",
+                    pendingSpeech = null,
+                    notice = ErrorMessages.SPEECH_UNCLEAR,
+                    speakingMs = it.speakingMs + elapsed
+                )
+            }
+            return
+        }
+        if (assessment.needsConfirm) {
+            _state.update {
+                it.copy(
+                    phase = ChatPhase.IDLE,
+                    partialText = "",
+                    pendingSpeech = result.text,
+                    notice = ErrorMessages.CONFIRM_SPEECH_HINT,
+                    speakingMs = it.speakingMs + elapsed
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                phase = ChatPhase.IDLE,
+                partialText = "",
+                pendingSpeech = null,
+                notice = null,
+                speakingMs = it.speakingMs + elapsed
+            )
+        }
+        submitUserText(result.text)
+    }
+
+    private fun handleSpeechFailure(failure: SpeechRecognizerManager.Failure) {
+        _state.update {
+            it.copy(phase = ChatPhase.IDLE, partialText = "", notice = failure.messageAr)
+        }
+    }
+
+    private fun requestReply(text: String) {
+        _state.update { it.copy(phase = ChatPhase.THINKING) }
+        viewModelScope.launch {
+            val history = _state.value.messages
+                .filter { it.includeInHistory && (it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT) }
+                .dropLast(1)
+                .map { ChatTurn(if (it.role == ChatRole.USER) "user" else "model", it.text) }
+                .takeLast(20)
+            val mode = _state.value.mode
+            val systemPrompt = PromptBuilder.chatSystemPrompt(
+                profile = profile,
+                mode = mode,
+                dueWords = dueWordsAtStart,
+                recentSessions = repo.loadSessions().takeLast(5),
+                now = System.currentTimeMillis()
+            )
+            startReplyStream()
+            val gen = ++replyGeneration
+            val raw = StringBuilder()
+            try {
+                gemini.streamChat(systemPrompt, history, text).collect { piece ->
+                    if (gen != replyGeneration) return@collect
+                    raw.append(piece)
+                    onReplyPiece(raw.toString())
+                }
+                if (gen != replyGeneration) return@launch
+                finishReply(raw.toString(), mode, text)
+            } catch (e: GeminiException) {
+                if (raw.isNotEmpty()) finishReply(raw.toString(), mode, text) else showError(e, text)
+            } catch (e: Exception) {
+                if (raw.isNotEmpty()) {
+                    finishReply(raw.toString(), mode, text)
+                } else {
+                    showError(GeminiException(GeminiErrorKind.NETWORK), text)
+                }
+            }
+        }
+    }
+
+    private fun startReplyStream() {
+        liveReplyText = ""
+        liveMessageId = 0L
+        speechBuffer = ""
+        speechStartedForReply = false
+    }
+
+    /** Shows the reply text as it arrives and speaks each finished sentence at once. */
+    private fun onReplyPiece(raw: String) {
+        val shown = StreamingReply.replySoFar(raw)
+        if (shown.length <= liveReplyText.length) return
+        val fresh = shown.substring(liveReplyText.length)
+        liveReplyText = shown
+        showLiveReply(shown)
+        speechBuffer += fresh
+        val (ready, rest) = StreamingReply.takeSentences(speechBuffer)
+        speechBuffer = rest
+        for (sentence in ready) queueSpeech(sentence)
+    }
+
+    private fun showLiveReply(text: String) {
+        val currentId = liveMessageId
+        if (currentId == 0L) {
+            val newId = nextId++
+            liveMessageId = newId
+            _state.update {
+                it.copy(
+                    messages = it.messages + UiMessage(
+                        id = newId,
+                        role = ChatRole.ASSISTANT,
+                        text = text
+                    )
+                )
+            }
+            return
+        }
+        _state.update { state ->
+            state.copy(
+                messages = state.messages.map {
+                    if (it.id == currentId) it.copy(text = text) else it
+                }
+            )
+        }
+    }
+
+    /**
+     * The stream is done. The JSON is read for the correction and the new words, the last
+     * sentence is spoken, and the message is finished.
+     */
+    private fun finishReply(raw: String, mode: SessionMode, userText: String) {
+        val reply = try {
+            ResponseParser.parseChatReply(raw)
+        } catch (e: Exception) {
+            null
+        }
+        if (reply != null && reply.reply.isNotBlank()) {
+            applyReply(reply, mode, userText)
+        } else if (liveReplyText.isNotBlank()) {
+            applyPlainReply(liveReplyText.trim(), userText)
+        } else {
+            removeLiveReply()
+            showError(GeminiException(GeminiErrorKind.BAD_RESPONSE), userText)
+            return
+        }
+        val tail = speechBuffer.trim()
+        speechBuffer = ""
+        if (tail.isNotEmpty()) queueSpeech(tail)
+        if (!speechStartedForReply) {
+            val fallback = if (reply != null && reply.reply.isNotBlank()) reply.reply else liveReplyText
+            queueSpeech(fallback)
+        }
+    }
+
+    private fun removeLiveReply() {
+        val currentId = liveMessageId
+        liveMessageId = 0L
+        if (currentId == 0L) return
+        _state.update { state ->
+            state.copy(messages = state.messages.filterNot { it.id == currentId })
+        }
+    }
+
+    private fun applyPlainReply(text: String, userText: String) {
+        val currentId = liveMessageId
+        if (currentId != 0L) {
+            _state.update { state ->
+                state.copy(
+                    messages = state.messages.map {
+                        if (it.id == currentId) it.copy(text = text, repliedToUserText = userText) else it
+                    }
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                messages = it.messages + UiMessage(
+                    id = nextId++,
+                    role = ChatRole.ASSISTANT,
+                    text = text,
+                    repliedToUserText = userText
+                )
+            )
+        }
+    }
+
+    private fun applyReply(reply: ChatReply, mode: SessionMode, userText: String) {
+        val now = System.currentTimeMillis()
+        val existingWords = repo.loadWords()
+        val existingKeys = existingWords.map { it.word.trim().lowercase() }.toSet()
+        val addedKeys = if (reply.newWords.isNotEmpty()) {
+            val incoming = reply.newWords.map { LiveWordFactory.create(it, now) }
+            repo.saveWords(LiveWords.merge(existingWords, incoming, now))
+            for (word in reply.newWords) {
+                sessionNewWords.putIfAbsent(word.word.lowercase(), word)
+            }
+            CorrectionGuard.keysAddedByReply(reply.newWords.map { it.word }, existingKeys)
+        } else {
+            emptyList()
+        }
+        val showCorrection = mode == SessionMode.NORMAL && reply.correctionCertain && reply.correction.isNotBlank()
+        val noteAr = reply.correctionNoteAr.ifEmpty { reply.correction }
+        if (showCorrection && reply.mistakeTag != MistakeTags.NONE) {
+            sessionNotes[reply.mistakeTag] = MistakeNote(
+                tag = reply.mistakeTag,
+                titleAr = MistakeTags.titleFor(reply.mistakeTag),
+                noteAr = noteAr,
+                said = userText,
+                better = reply.correction
+            )
+        }
+        val currentId = liveMessageId
+        _state.update { state ->
+            if (currentId != 0L) {
+                state.copy(
+                    messages = state.messages.map {
+                        if (it.id != currentId) {
+                            it
+                        } else {
+                            it.copy(
+                                text = reply.reply,
+                                arabicHint = reply.arabicHint,
+                                correction = if (showCorrection) reply.correction else "",
+                                correctionNoteAr = if (showCorrection) reply.correctionNoteAr else "",
+                                correctionTag = if (showCorrection) reply.mistakeTag else "",
+                                repliedToUserText = userText,
+                                addedNewWordKeys = addedKeys,
+                                newWords = reply.newWords
+                            )
+                        }
+                    }
+                )
+            } else {
+                state.copy(
+                    messages = state.messages + UiMessage(
+                        id = nextId++,
+                        role = ChatRole.ASSISTANT,
+                        text = reply.reply,
+                        arabicHint = reply.arabicHint,
+                        correction = if (showCorrection) reply.correction else "",
+                        correctionNoteAr = if (showCorrection) reply.correctionNoteAr else "",
+                        correctionTag = if (showCorrection) reply.mistakeTag else "",
+                        repliedToUserText = userText,
+                        addedNewWordKeys = addedKeys,
+                        newWords = reply.newWords
+                    )
+                )
+            }
+        }
+    }
+
+    /** Speaks one sentence now, and the next one after it. */
+    private fun queueSpeech(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        speechStartedForReply = true
+        speechQueue.addLast(clean)
+        if (!speechRunning) playNextSpeech()
+    }
+
+    private fun playNextSpeech() {
+        val next = speechQueue.removeFirstOrNull()
+        if (next == null) {
+            speechRunning = false
+            _state.update {
+                if (it.phase == ChatPhase.SPEAKING) it.copy(phase = ChatPhase.IDLE) else it
+            }
+            return
+        }
+        speechRunning = true
+        _state.update { it.copy(phase = ChatPhase.SPEAKING) }
+        tts.speak(
+            text = next,
+            accent = settings.accent,
+            gender = settings.voiceGender,
+            rate = settings.speechRate,
+            onDone = { playNextSpeech() },
+            onUnavailable = {
+                speechQueue.clear()
+                speechRunning = false
+                _state.update {
+                    it.copy(
+                        phase = if (it.phase == ChatPhase.SPEAKING) ChatPhase.IDLE else it.phase,
+                        notice = ErrorMessages.TTS_UNAVAILABLE
+                    )
+                }
+            },
+            onFallback = { reason ->
+                if (!kokoroNoticeShown) {
+                    kokoroNoticeShown = true
+                    val noticeText = when (reason) {
+                        KokoroFallback.NOT_DOWNLOADED -> ErrorMessages.KOKORO_PREPARING
+                        KokoroFallback.UNSUPPORTED -> ErrorMessages.KOKORO_UNSUPPORTED
+                        KokoroFallback.FAILED -> ErrorMessages.KOKORO_FAILED
+                    }
+                    _state.update { it.copy(notice = noticeText) }
+                }
+            }
+        )
+    }
+
+    private fun stopSpeech() {
+        speechQueue.clear()
+        speechRunning = false
+        speechBuffer = ""
+        tts.stop()
+    }
+
+    private fun speak(text: String) {
+        queueSpeech(text)
+    }
+
+    private fun showError(error: GeminiException, retryText: String) {
+        val message = UiMessage(
+            id = nextId++,
+            role = ChatRole.ERROR,
+            text = ErrorMessages.messageFor(error.kind),
+            retryText = retryText,
+            includeInHistory = false
+        )
+        _state.update {
+            it.copy(
+                messages = it.messages + message,
+                phase = ChatPhase.IDLE
+            )
+        }
+    }
+}
