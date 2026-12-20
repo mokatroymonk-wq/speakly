@@ -45,7 +45,11 @@ class PromptBuilderTest {
         val prompt = PromptBuilder.chatSystemPrompt(profile, SessionMode.NORMAL, emptyList(), emptyList(), 1L)
         assertTrue(prompt.contains("Real level: A2"))
         assertTrue(prompt.contains("MODE: NORMAL"))
-        assertTrue(prompt.contains("Nice try! We say:"))
+        assertTrue(prompt.contains("small thing: we say"))
+        // The robot-sounding praise and the banned phrases must stay out.
+        assertTrue(prompt.contains("ROBOT VS REAL PERSON"))
+        assertTrue(prompt.contains("Never say these:"))
+        assertTrue(prompt.contains("exactly ONE question"))
         assertTrue(prompt.contains("This is the first chat."))
         assertTrue(prompt.contains("No review words are due today."))
         assertTrue(prompt.contains("responseMimeType") || prompt.contains("\"reply\""))
