@@ -153,7 +153,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             TITLE="Speakly ${GITHUB_REF_NAME}"
           fi
-          NOTES="Speakly v${APP_VERSION_NAME}: faster replies, a simpler settings screen. Android 9+"
+          NOTES="Speakly v${APP_VERSION_NAME}: the voice comes from the server, so it starts in about a second and sounds natural. Replies arrive word by word, and Speakly talks like a real person. Android 9+"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/speakly.apk dist/version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
