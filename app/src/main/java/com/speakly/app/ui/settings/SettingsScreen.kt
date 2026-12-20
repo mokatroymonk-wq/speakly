@@ -44,10 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.speakly.app.BuildConfig
 import com.speakly.app.data.AppRepository
 import com.speakly.app.data.AppSettings
 import com.speakly.app.domain.ErrorMessages
+import com.speakly.app.BuildConfig
 import com.speakly.app.speech.KokoroFallback
 import com.speakly.app.speech.KokoroVoices
 import com.speakly.app.speech.TtsManager
@@ -120,7 +120,7 @@ fun SettingsScreen(repo: AppRepository, onBack: () -> Unit) {
                 Text("الصوت", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "صوت إنجليزي طبيعي. بعد أول تحضير بيشتغل من غير نت.",
+                    text = "صوت إنجليزي طبيعي وواضح.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
