@@ -2,6 +2,7 @@ package com.speakly.app
 
 import com.speakly.app.ai.StreamingReply
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamingReplyTest {
@@ -23,7 +24,7 @@ class StreamingReplyTest {
     @Test
     fun `reads escaped characters`() {
         val json = "{\"reply\":\"He said \\\"hello\\\" \\u0645\\u0631\\u062d\\u0628\\u0627\\nBye\"}"
-        assertEquals("He said \"hello\" \u0645\u0631\u062d\u0628\u0627\nBye", StreamingReply.replySoFar(json))
+        assertEquals("He said \"hello\" مرحبا\nBye", StreamingReply.replySoFar(json))
     }
 
     @Test
@@ -44,6 +45,22 @@ class StreamingReplyTest {
     fun `splits a finished answer into every sentence`() {
         val sentences = StreamingReply.sentences("Hi! I am good. How about you")
         assertEquals(listOf("Hi!", "I am good.", "How about you"), sentences)
+    }
+
+    @Test
+    fun `a long sentence is cut at a space for the voice`() {
+        val long = "This is a rather long sentence that keeps going and going until it is too " +
+            "long for one voice request, so it must be cut in two clean pieces without losing a word."
+        val pieces = StreamingReply.parts(long, 60)
+        assertTrue(pieces.size >= 2)
+        assertTrue(pieces.all { it.length <= 60 })
+        assertEquals(long, pieces.joinToString(" "))
+    }
+
+    @Test
+    fun `a short sentence stays one piece`() {
+        assertEquals(listOf("Hi there!"), StreamingReply.parts("  Hi there!  "))
+        assertEquals(emptyList<String>(), StreamingReply.parts("   "))
     }
 
     @Test
