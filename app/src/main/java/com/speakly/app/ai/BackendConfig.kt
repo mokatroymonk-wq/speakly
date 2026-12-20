@@ -18,5 +18,13 @@ object BackendConfig {
     val generateUrl: String
         get() = "$proxyUrl/v1/generate"
 
+    /** The chat answer, sent piece by piece while the model is still writing it. */
+    val chatUrl: String
+        get() = "$proxyUrl/v1/chat"
+
+    /** One sentence in, WAV audio out. */
+    val ttsUrl: String
+        get() = "$proxyUrl/v1/tts"
+
     fun isConfigured(): Boolean = proxyUrl.startsWith("https://") && appToken.isNotEmpty()
 }
