@@ -1,9 +1,10 @@
 package com.speakly.app.updates
 
 import android.content.Context
+import com.speakly.app.service.AppNotifications
+import com.speakly.app.service.UpdateService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,7 @@ sealed interface UpdateState {
 
 /**
  * App-wide update flow: check, download, verify, install.
+ * The download runs in [UpdateService], so it keeps going when the screen is off.
  * The check runs once a day when the app opens, and stays silent without a network.
  */
 object UpdateManager {
@@ -31,7 +33,7 @@ object UpdateManager {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
-    private var downloadJob: Job? = null
+    private var pendingInfo: UpdateInfo? = null
     private val cancelDownload = AtomicBoolean(false)
 
     private const val PREFS = "speakly_updates"
@@ -39,6 +41,8 @@ object UpdateManager {
 
     fun checkQuietly(context: Context) {
         val app = context.applicationContext
+        // A download finished earlier may still be waiting for the install button.
+        restoreReady(app)
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val last = prefs.getLong(KEY_LAST_CHECK, 0L)
         val now = System.currentTimeMillis()
@@ -92,67 +96,105 @@ object UpdateManager {
         _state.value = UpdateState.Idle
     }
 
+    /** Starts the download service. It continues with the screen off. */
     fun download(context: Context, info: UpdateInfo) {
+        if (_state.value is UpdateState.Downloading) return
         val app = context.applicationContext
-        if (downloadJob?.isActive == true) return
+        pendingInfo = info
         cancelDownload.set(false)
         _state.value = UpdateState.Downloading(info, 0)
-        downloadJob = scope.launch {
-            val file = ApkUpdater.download(
-                context = app,
-                info = info,
-                isCancelled = { cancelDownload.get() },
-                onProgress = { percent ->
-                    val current = _state.value
-                    if (current is UpdateState.Downloading) {
-                        _state.value = current.copy(percent = percent)
-                    }
+        UpdateService.start(app)
+    }
+
+    /**
+     * The download itself, called from [UpdateService]. Blocking work.
+     * Returns true when the file is downloaded and checked, so the install button can open it.
+     */
+    fun downloadHere(context: Context, onProgress: (Int) -> Unit): Boolean {
+        val app = context.applicationContext
+        val info = pendingInfo ?: return false
+        val file = ApkUpdater.download(
+            context = app,
+            info = info,
+            isCancelled = { cancelDownload.get() },
+            onProgress = { percent ->
+                val current = _state.value
+                if (current is UpdateState.Downloading) {
+                    _state.value = current.copy(percent = percent)
                 }
+                onProgress(percent)
+            }
+        )
+        if (cancelDownload.get()) {
+            _state.value = UpdateState.Idle
+            return false
+        }
+        if (file == null) {
+            _state.value = UpdateState.Failed(
+                "التنزيل وقف قبل ما يخلص. جرّب تاني لما تكون الشبكة ثابتة."
             )
-            if (cancelDownload.get()) {
-                _state.value = UpdateState.Idle
-                return@launch
+            return false
+        }
+        return when (val check = ApkUpdater.verify(app, file)) {
+            is ApkCheck.Ok -> {
+                _state.value = UpdateState.Ready(
+                    info.copy(versionName = check.versionName),
+                    check.versionCode
+                )
+                true
             }
-            if (file == null) {
-                _state.value = UpdateState.Failed("التنزيل ما كمّلش. اتأكد من الإنترنت وجرّب تاني.")
-                return@launch
+
+            ApkCheck.WrongPackage -> {
+                file.delete()
+                _state.value = UpdateState.Failed("الملف اللي نزل مش النسخة الصحيحة، فمسحته. جرّب تاني.")
+                false
             }
-            when (val check = ApkUpdater.verify(app, file)) {
-                is ApkCheck.Ok -> {
-                    _state.value = UpdateState.Ready(info.copy(versionName = check.versionName), check.versionCode)
-                }
 
-                ApkCheck.WrongPackage -> {
-                    file.delete()
-                    _state.value = UpdateState.Failed("الملف اللي نزل مش النسخة الصحيحة، فمسحته. جرّب تاني.")
-                }
+            ApkCheck.OldVersion -> {
+                file.delete()
+                _state.value = UpdateState.Failed("الملف اللي نزل قديم أو نفس نسختك، فمسحته. جرّب تاني.")
+                false
+            }
 
-                ApkCheck.OldVersion -> {
-                    file.delete()
-                    _state.value = UpdateState.Failed("الملف اللي نزل قديم أو نفس نسختك، فمسحته. جرّب تاني.")
-                }
+            ApkCheck.WrongSignature -> {
+                file.delete()
+                _state.value = UpdateState.Failed(
+                    "التحديث معمول بتوقيع مختلف، فأندرويد مش هيقدر يسطّبه فوق النسخة الحالية. " +
+                        "نزّل النسخة الجديدة من صفحة الإصدارات مرة واحدة، وبعد كده التحديث هيشتغل من جوه التطبيق.",
+                    signatureMismatch = true
+                )
+                false
+            }
 
-                ApkCheck.WrongSignature -> {
-                    file.delete()
-                    _state.value = UpdateState.Failed(
-                        "التحديث معمول بتوقيع مختلف، فأندرويد مش هيقدر يسطّبه فوق النسخة الحالية. " +
-                            "نزّل النسخة الجديدة من صفحة الإصدارات مرة واحدة، وبعد كده التحديث هيشتغل من جوه التطبيق.",
-                        signatureMismatch = true
-                    )
-                }
-
-                ApkCheck.BadFile -> {
-                    file.delete()
-                    _state.value = UpdateState.Failed("الملف اللي نزل مش سليم، فمسحته. جرّب تاني.")
-                }
+            ApkCheck.BadFile -> {
+                file.delete()
+                _state.value = UpdateState.Failed("الملف اللي نزل مش سليم، فمسحته. جرّب تاني.")
+                false
             }
         }
     }
 
-    fun cancel() {
+    /** Stops the download and the update service. */
+    fun cancel(context: Context) {
         cancelDownload.set(true)
-        downloadJob?.cancel()
+        UpdateService.cancel(context.applicationContext)
         _state.value = UpdateState.Idle
+    }
+
+    /** Called by the update service when it starts to stop. */
+    fun requestCancel() {
+        cancelDownload.set(true)
+    }
+
+    fun isCancelled(): Boolean = cancelDownload.get()
+
+    fun clearCancel() {
+        cancelDownload.set(false)
+    }
+
+    fun markFailed() {
+        if (cancelDownload.get()) return
+        _state.value = UpdateState.Failed("التنزيل ما كمّلش. جرّب تاني.")
     }
 
     /** Opens the Android installer. Returns false when the install permission is still off. */
@@ -162,15 +204,24 @@ object UpdateManager {
             ApkUpdater.openInstallPermissionSettings(app)
             return false
         }
-        val dir = ApkUpdater.downloadDir(app)
-        val file = dir.listFiles()
-            ?.filter { it.name.endsWith(".apk") }
-            ?.maxByOrNull { it.lastModified() }
-            ?: return false
-        return ApkUpdater.install(app, file)
+        return ApkUpdater.installLatest(app)
     }
 
     fun openReleasePage(context: Context) {
         ApkUpdater.openReleasePage(context.applicationContext)
+    }
+
+    /** After a restart: a downloaded file from an earlier run is still usable. */
+    private fun restoreReady(context: Context) {
+        if (_state.value is UpdateState.Downloading || _state.value is UpdateState.Ready) return
+        val file = ApkUpdater.latestDownload(context) ?: return
+        val check = ApkUpdater.verify(context, file)
+        if (check is ApkCheck.Ok) {
+            _state.value = UpdateState.Ready(
+                UpdateInfo(versionName = check.versionName, versionCode = check.versionCode),
+                check.versionCode
+            )
+            AppNotifications.showUpdateReady(context)
+        }
     }
 }

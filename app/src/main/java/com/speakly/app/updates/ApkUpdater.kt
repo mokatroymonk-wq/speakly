@@ -33,6 +33,18 @@ object ApkUpdater {
         return File(base, "updates").apply { mkdirs() }
     }
 
+    /** The newest downloaded APK, if there is one. */
+    fun latestDownload(context: Context): File? =
+        downloadDir(context).listFiles()
+            ?.filter { it.name.endsWith(".apk") }
+            ?.maxByOrNull { it.lastModified() }
+
+    /** Opens the Android installer on the newest downloaded APK. */
+    fun installLatest(context: Context): Boolean {
+        val file = latestDownload(context) ?: return false
+        return install(context, file)
+    }
+
     /**
      * Blocking download with progress and cancellation. Call it on a background thread.
      * Returns the APK file, or null when the download failed or was cancelled.
@@ -55,7 +67,7 @@ object ApkUpdater {
             while (hops <= 5) {
                 val current = (url.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 20_000
-                    readTimeout = 60_000
+                    readTimeout = 120_000
                     instanceFollowRedirects = false
                     setRequestProperty("User-Agent", "Speakly-Android")
                 }
