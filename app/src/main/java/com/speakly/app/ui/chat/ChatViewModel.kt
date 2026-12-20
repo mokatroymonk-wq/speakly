@@ -246,7 +246,7 @@ class ChatViewModel(application: Application) : ViewModel() {
      * The session continues normally.
      */
     fun dismissCorrection(messageId: Long) {
-        val msg = _state.value那位.messages.firstOrNull { it.id == messageId } ?: return
+        val msg = _state.value.messages.firstOrNull { it.id == messageId } ?: return
         if (msg.correction.isBlank() && msg.correctionTag.isBlank()) return
         val said = msg.repliedToUserText.trim()
         val noteAr = msg.correctionNoteAr.ifEmpty { msg.correction }
