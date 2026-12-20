@@ -211,15 +211,34 @@ async function openStream(model, body, key) {
       body,
       signal: controller.signal,
     });
-    return { response, controller };
-  } catch {
-    return { response: null, controller };
+    return { response, error: "" };
+  } catch (e) {
+    return { response: null, error: String(e && e.message ? e.message : e) };
   } finally {
     clearTimeout(timer);
   }
 }
 
+/** One full answer, not streamed. Used when the stream cannot start at all. */
+async function plainAnswer(rawBody, key) {
+  const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+  for (const model of MODELS) {
+    if (Date.now() >= deadline) break;
+    const withThinking = !noThinkingModels.has(model);
+    let result = await callGemini(model, prepareBody(rawBody, withThinking), key, deadline);
+    if (result.status === 400 && withThinking) {
+      noThinkingModels.add(model);
+      result = await callGemini(model, prepareBody(rawBody, false), key, deadline);
+    }
+    if (result.status >= 200 && result.status < 300 && result.text) {
+      return { model, text: result.text };
+    }
+  }
+  return null;
+}
+
 async function handleStream(rawBody, key, deadline) {
+  const notes = [];
   let lastStatus = 503;
   for (const model of MODELS) {
     if (Date.now() >= deadline) break;
@@ -227,12 +246,14 @@ async function handleStream(rawBody, key, deadline) {
     const opened = await openStream(model, prepareBody(rawBody, withThinking), key);
     const response = opened.response;
     if (!response) {
+      notes.push(`${model}:net:${opened.error.slice(0, 80)}`);
       lastStatus = 504;
       continue;
     }
     if (response.status === 400 && withThinking) {
       // This model refuses thinkingBudget 0. Remember that and ask again without it.
       noThinkingModels.add(model);
+      notes.push(`${model}:400-thinking`);
       try {
         await response.body?.cancel();
       } catch {
@@ -242,6 +263,7 @@ async function handleStream(rawBody, key, deadline) {
     }
     if (!response.ok || !response.body) {
       lastStatus = response.status;
+      notes.push(`${model}:${response.status}`);
       try {
         await response.text();
       } catch {
@@ -258,8 +280,25 @@ async function handleStream(rawBody, key, deadline) {
       },
     });
   }
+
+  // The stream is not available right now. One full answer still reaches the app,
+  // and the app reads it the same way.
+  const plain = await plainAnswer(rawBody, key);
+  if (plain) {
+    return new Response(plain.text, {
+      status: 200,
+      headers: {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+        "x-speakly-model": `${plain.model}:plain`,
+      },
+    });
+  }
   const status = lastStatus === 429 || lastStatus === 504 ? 503 : lastStatus;
-  return jsonResponse(geminiError("UNAVAILABLE", "No model answered."), status);
+  return jsonResponse(
+    geminiError("UNAVAILABLE", `No model answered. ${notes.join(", ")}`),
+    status,
+  );
 }
 
 /** One sentence of audio. The app plays it as soon as the bytes arrive. */
