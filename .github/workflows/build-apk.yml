@@ -100,7 +100,14 @@ jobs:
           ls -lh "$MODEL"
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon --console=plain
+        run: |
+          set +e
+          gradle testDebugUnitTest --no-daemon --console=plain
+          STATUS=$?
+          if [ "$STATUS" -ne 0 ]; then
+            python3 -c "import glob,xml.etree.ElementTree as ET;[print('::error::'+str(c.get('classname'))+'.'+str(c.get('name'))+': '+(f.get('message') or '').replace(chr(10),' ')[:300]) for p in glob.glob('app/build/test-results/testDebugUnitTest/*.xml') for c in ET.parse(p).getroot().iter('testcase') for f in c.findall('failure')+c.findall('error')]" || true
+          fi
+          exit $STATUS
 
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --console=plain
