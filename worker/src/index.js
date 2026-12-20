@@ -140,11 +140,33 @@ async function callGemini(model, body, key, deadline) {
   }
 }
 
+/** The model text inside a Gemini answer, or "" when it is not there. */
+function modelText(geminiBody) {
+  try {
+    const root = JSON.parse(geminiBody);
+    const parts = root?.candidates?.[0]?.content?.parts;
+    if (!Array.isArray(parts)) return "";
+    return parts
+      .filter((part) => !part.thought && typeof part.text === "string")
+      .map((part) => part.text)
+      .join("")
+      .trim();
+  } catch {
+    return "";
+  }
+}
+
 /** The first answer from the first model that answers. */
 async function answer(rawBody, key, deadline) {
   const attempts = [];
   let lastStatus = 503;
   let lastText = "";
+  // True while every model check has been a 429: the free quota of all models is used up.
+  let onlyQuota = true;
+  const record = (model, status) => {
+    attempts.push(`${model}:${status}`);
+    if (status !== 429) onlyQuota = false;
+  };
   for (const model of MODELS) {
     if (Date.now() >= deadline) break;
     const withThinking = !noThinkingModels.has(model);
@@ -154,14 +176,25 @@ async function answer(rawBody, key, deadline) {
       noThinkingModels.add(model);
       result = await callGemini(model, prepareBody(rawBody, false), key, deadline);
     }
-    attempts.push(`${model}:${result.status}`);
+    record(model, result.status);
     if (result.status >= 200 && result.status < 300) {
-      return { model, text: result.text, status: 200, attempts };
+      return { model, text: result.text, status: 200, attempts, onlyQuota };
     }
     lastStatus = result.status;
     lastText = result.text;
   }
-  return { model: "", text: lastText, status: lastStatus, attempts };
+  // One last quick try with the fastest model, so a short busy moment never stops the chat.
+  if (!onlyQuota && Date.now() < deadline) {
+    const model = MODELS[0];
+    const result = await callGemini(model, prepareBody(rawBody, !noThinkingModels.has(model)), key, deadline);
+    record(model, result.status);
+    if (result.status >= 200 && result.status < 300) {
+      return { model, text: result.text, status: 200, attempts, onlyQuota };
+    }
+    lastStatus = result.status;
+    lastText = result.text;
+  }
+  return { model: "", text: lastText, status: lastStatus, attempts, onlyQuota };
 }
 
 /** One sentence of audio. The app plays it as soon as the bytes arrive. */
@@ -266,10 +299,14 @@ export default {
     const result = await answer(body, env.GEMINI_API_KEY, deadline);
 
     if (result.status < 200 || result.status >= 300) {
-      const status = result.status >= 500 || result.status === 429 || result.status === 504
-        ? 503
-        : result.status;
-      const failure = result.text || JSON.stringify(geminiError("UNAVAILABLE", "No model answered."));
+      // All models are out of free quota: keep 429, so the app says the quota is used up.
+      // Anything else is a busy service: 503, so the app says try again in a moment.
+      const status = result.onlyQuota
+        ? 429
+        : (result.status >= 500 || result.status === 429 || result.status === 504 ? 503 : result.status);
+      const failure = result.onlyQuota
+        ? JSON.stringify(geminiError("RESOURCE_EXHAUSTED", "The free quota of every model is used up."))
+        : (result.text || JSON.stringify(geminiError("UNAVAILABLE", "No model answered.")));
       return new Response(failure, {
         status,
         headers: {
@@ -281,8 +318,22 @@ export default {
     }
 
     if (url.pathname === "/v1/chat") {
-      // Plain text: the app reads the reply and speaks it at once.
-      return new Response(result.text, {
+      // Plain text: the model answer only, so the app reads the reply and speaks it at once.
+      const text = modelText(result.text);
+      if (!text) {
+        return new Response(
+          JSON.stringify(geminiError("UNAVAILABLE", "The model answer was empty.")),
+          {
+            status: 502,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "cache-control": "no-store",
+              "x-speakly-attempts": result.attempts.join(","),
+            },
+          },
+        );
+      }
+      return new Response(text, {
         status: 200,
         headers: {
           "content-type": "text/plain; charset=utf-8",
