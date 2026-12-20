@@ -13,11 +13,11 @@ enum class GeminiErrorKind {
 
 /** Calm Arabic messages. The learner never has to debug anything alone. */
 object ErrorMessages {
-    const val NO_INTERNET = "مش قادر أوصل للخدمة دلوقتي، جرّب تاني."
+    const val NO_INTERNET = "مشكلة نت: مش قادر أوصل للخدمة. اتأكد من الإنترنت وجرّب تاني."
     const val KEY_INVALID = "الخدمة رفضت الطلب دلوقتي، جرّب تاني بعد شوية."
-    const val QUOTA = "الخدمة مزنوقة شوية دلوقتي. استنى لحظة وجرّب تاني."
-    const val SERVER = "الخدمة مشغولة دلوقتي. جرّب تاني بعد لحظة."
-    const val BAD_RESPONSE = "مش قادر أفهم رد الخدمة دلوقتي. جرّب تاني."
+    const val QUOTA = "الرصيد المجاني للخدمة خلص دلوقتي. جرّب تاني بعد شوية، أو استنى لبكرة."
+    const val SERVER = "الخدمة مزنوقة دلوقتي من كتر الطلبات. جرّب تاني بعد لحظة."
+    const val BAD_RESPONSE = "رد الخدمة وصل ناقص. جرّب تاني، ومحادثتك متسجلة زي ما هي."
     const val SAFETY = "مش قادر أرد على الكلام ده. جرّب موضوع تاني."
     const val UNKNOWN = "حصلت مشكلة صغيرة. جرّب تاني."
     const val MODEL_NOT_FOUND = "الخدمة مش متاحة دلوقتي. جرّب تاني."

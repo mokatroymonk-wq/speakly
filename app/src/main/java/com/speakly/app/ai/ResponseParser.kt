@@ -47,7 +47,7 @@ data class PlacementEvaluation(
 object ResponseParser {
 
     fun parseChatReply(raw: String): ChatReply {
-        val obj = GeminiClient.extractJsonObject(raw)
+        val obj = readAnswer(raw)
         val reply = obj.optString("reply", "").trim()
         if (reply.isEmpty()) throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
         val rawCorrection = obj.optString("correction", "").trim()
@@ -68,7 +68,7 @@ object ResponseParser {
     }
 
     fun parseSummary(raw: String): SessionSummary {
-        val obj = GeminiClient.extractJsonObject(raw)
+        val obj = readAnswer(raw)
         val summary = obj.optString("summary_ar", "").trim()
         if (summary.isEmpty()) throw GeminiException(GeminiErrorKind.BAD_RESPONSE)
         return SessionSummary(
@@ -81,7 +81,7 @@ object ResponseParser {
     }
 
     fun parsePlacement(raw: String): PlacementEvaluation {
-        val obj = GeminiClient.extractJsonObject(raw)
+        val obj = readAnswer(raw)
         val code = obj.optString("cefr", "").trim().uppercase()
         val level = when (code) {
             "A1" -> CefrLevel.A1
@@ -93,6 +93,27 @@ object ResponseParser {
             cefr = level,
             summaryAr = obj.optString("summary_ar", "").trim()
         )
+    }
+
+    /**
+     * The answer object of the model.
+     * The server normally sends the model answer alone. Some server builds send the whole
+     * Gemini envelope around it, so the text inside is read first when it is there.
+     * The chat never stops because of that.
+     */
+    private fun readAnswer(raw: String): JSONObject {
+        val text = raw.trim()
+        if (text.contains("\"candidates\"")) {
+            val inner = try {
+                GeminiClient.parseTextResponse(text)
+            } catch (e: Exception) {
+                ""
+            }
+            if (inner.isNotBlank() && inner.contains('{')) {
+                return GeminiClient.extractJsonObject(inner)
+            }
+        }
+        return GeminiClient.extractJsonObject(text)
     }
 
     fun parseNewWords(array: JSONArray?): List<NewWord> {
