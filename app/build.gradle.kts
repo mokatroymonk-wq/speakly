@@ -28,6 +28,7 @@ android {
         // MediaPipe Tasks Audio 1.5.0 (Kokoro TTS) declares minSdk 28 (Android 9+).
         minSdk = 28
         targetSdk = 35
+        // Speakly v0.9: the chat keeps going when one answer fails.
         versionCode = 9
         versionName = "0.9"
 
