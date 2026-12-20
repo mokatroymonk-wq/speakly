@@ -50,7 +50,7 @@ fun UpdateBanner(modifier: Modifier = Modifier) {
                     color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
                 Text(
-                    text = "التنزيل بيحتاج نت. بعد ما يخلص، شاشة التسطيب هتفتح وتدوس «تحديث». بياناتك هتفضل زي ما هي.",
+                    text = "التنزيل بيشتغل في الخلفية ويكمّل حتى لو قفلت الشاشة. بعد ما يخلص، اضغط «ثبّت الآن». بياناتك هتفضل زي ما هي.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer
                 )
@@ -82,7 +82,7 @@ fun UpdateBanner(modifier: Modifier = Modifier) {
                     progress = { current.percent / 100f },
                     modifier = Modifier.fillMaxWidth().height(8.dp)
                 )
-                TextButton(onClick = { UpdateManager.cancel() }) {
+                TextButton(onClick = { UpdateManager.cancel(context) }) {
                     Text("إلغاء التنزيل")
                 }
             }
@@ -165,7 +165,7 @@ fun UpdateSection(modifier: Modifier = Modifier) {
                         progress = { current.percent / 100f },
                         modifier = Modifier.fillMaxWidth().height(8.dp)
                     )
-                    TextButton(onClick = { UpdateManager.cancel() }) { Text("إلغاء") }
+                    TextButton(onClick = { UpdateManager.cancel(context) }) { Text("إلغاء") }
                 }
 
                 is UpdateState.Ready -> {
@@ -239,14 +239,14 @@ fun UpdateDialogs() {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "سيب التطبيق مفتوح لحد ما التنزيل يخلص. تقدر تلغي في أي وقت.",
+                        text = "التنزيل هيكمل حتى لو قفلت الشاشة. تقدر تلغي في أي وقت.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { UpdateManager.cancel() }) { Text("إلغاء") }
+                TextButton(onClick = { UpdateManager.cancel(context) }) { Text("إلغاء") }
             }
         )
 
