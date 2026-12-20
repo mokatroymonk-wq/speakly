@@ -77,6 +77,8 @@ data class ChatUiState(
     val pendingSpeech: String? = null
 )
 
+private const val SPEECH_PIECE_CHARS = 180
+
 class ChatViewModel(application: Application) : ViewModel() {
 
     private val repo = AppRepository.get(application)
@@ -99,6 +101,7 @@ class ChatViewModel(application: Application) : ViewModel() {
     private val dismissedLines = LinkedHashSet<String>()
     private var isFirstSession = false
     private var kokoroNoticeShown = false
+    private var speechNoticeShown = false
     private var nextId = 1L
 
     // The reply as it arrives: the text is shown at once and spoken sentence by sentence.
@@ -434,7 +437,9 @@ class ChatViewModel(application: Application) : ViewModel() {
                 .filter { it.includeInHistory && (it.role == ChatRole.USER || it.role == ChatRole.ASSISTANT) }
                 .dropLast(1)
                 .map { ChatTurn(if (it.role == ChatRole.USER) "user" else "model", it.text) }
-                .takeLast(20)
+                // A short memory keeps every request small and fast. The reply needs the last
+                // few lines, not the whole chat.
+                .takeLast(12)
             val mode = _state.value.mode
             val systemPrompt = PromptBuilder.chatSystemPrompt(
                 profile = profile,
@@ -682,12 +687,18 @@ class ChatViewModel(application: Application) : ViewModel() {
         }
     }
 
-    /** Speaks one sentence now, and the next one after it. */
+    /**
+     * Speaks one sentence now, and the next one after it.
+     * A long sentence goes to the voice in clean pieces, because one very long request is slow
+     * and the server cuts it.
+     */
     private fun queueSpeech(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         speechStartedForReply = true
-        speechQueue.addLast(clean)
+        for (piece in StreamingReply.parts(clean, SPEECH_PIECE_CHARS)) {
+            speechQueue.addLast(piece)
+        }
         if (!speechRunning) playNextSpeech()
     }
 
@@ -709,14 +720,13 @@ class ChatViewModel(application: Application) : ViewModel() {
             rate = settings.speechRate,
             onDone = { playNextSpeech() },
             onUnavailable = {
-                speechQueue.clear()
-                speechRunning = false
-                _state.update {
-                    it.copy(
-                        phase = if (it.phase == ChatPhase.SPEAKING) ChatPhase.IDLE else it.phase,
-                        notice = ErrorMessages.TTS_UNAVAILABLE
-                    )
+                // The voice failed for this piece only. The rest of the reply still plays,
+                // and the learner is told once.
+                if (!speechNoticeShown) {
+                    speechNoticeShown = true
+                    _state.update { it.copy(notice = ErrorMessages.TTS_UNAVAILABLE) }
                 }
+                playNextSpeech()
             },
             onFallback = { reason ->
                 if (!kokoroNoticeShown) {
@@ -736,6 +746,7 @@ class ChatViewModel(application: Application) : ViewModel() {
         speechQueue.clear()
         speechRunning = false
         speechBuffer = ""
+        speechNoticeShown = false
         tts.stop()
     }
 
