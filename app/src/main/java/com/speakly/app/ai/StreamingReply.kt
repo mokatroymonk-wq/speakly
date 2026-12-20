@@ -103,6 +103,27 @@ object StreamingReply {
         return sentences to text.substring(start)
     }
 
+    /**
+     * Splits a sentence into the pieces the server voice can say in one go.
+     * A long sentence is cut at a space, so no word is lost and no piece is dropped.
+     */
+    fun parts(text: String, maxLength: Int = 180): List<String> {
+        val clean = text.trim()
+        if (clean.isEmpty()) return emptyList()
+        if (maxLength <= 0 || clean.length <= maxLength) return listOf(clean)
+        val pieces = ArrayList<String>()
+        var rest = clean
+        while (rest.length > maxLength) {
+            var cut = rest.lastIndexOf(' ', maxLength)
+            if (cut <= 0) cut = maxLength
+            val piece = rest.substring(0, cut).trim()
+            if (piece.isNotEmpty()) pieces.add(piece)
+            rest = rest.substring(cut).trim()
+        }
+        if (rest.isNotEmpty()) pieces.add(rest)
+        return pieces
+    }
+
     /** Every sentence of a finished text, including the last one without an end mark. */
     fun sentences(text: String): List<String> {
         val (ready, rest) = takeSentences(text)
