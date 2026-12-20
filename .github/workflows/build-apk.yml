@@ -153,7 +153,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             TITLE="Speakly ${GITHUB_REF_NAME}"
           fi
-          NOTES="Speakly v${APP_VERSION_NAME}: the chat and the voice keep working while the screen is off, and a new version downloads in the background with a notification. The top row now stays below the status bar. Android 9+"
+          NOTES="Speakly v${APP_VERSION_NAME}: the chat answers every time again. The server now sends the answer text alone, a busy model gets a second try, and the app asks again in a second way before it shows an error. Errors now say what happened. Android 9+"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/speakly.apk dist/version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
