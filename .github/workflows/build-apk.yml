@@ -102,9 +102,13 @@ jobs:
       - name: Run unit tests
         run: |
           set +e
-          gradle testDebugUnitTest --no-daemon --console=plain
-          STATUS=$?
+          gradle testDebugUnitTest --no-daemon --console=plain 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+          STATUS=${PIPESTATUS[0]}
           if [ "$STATUS" -ne 0 ]; then
+            # Show the reason where it can be read without the full log.
+            grep -E 'e: file:|FAILED|FAILURE:|error:' "$RUNNER_TEMP/unit-tests.log" | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
             python3 -c "import glob,xml.etree.ElementTree as ET;[print('::error::'+str(c.get('classname'))+'.'+str(c.get('name'))+': '+(f.get('message') or '').replace(chr(10),' ')[:300]) for p in glob.glob('app/build/test-results/testDebugUnitTest/*.xml') for c in ET.parse(p).getroot().iter('testcase') for f in c.findall('failure')+c.findall('error')]" || true
           fi
           exit $STATUS
