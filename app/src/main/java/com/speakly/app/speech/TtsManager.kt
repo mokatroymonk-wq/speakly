@@ -8,6 +8,7 @@ import android.speech.tts.UtteranceProgressListener
 import com.speakly.app.data.Accent
 import com.speakly.app.data.VoiceGender
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class KokoroFallback { NOT_DOWNLOADED, UNSUPPORTED, FAILED }
 
@@ -16,6 +17,10 @@ enum class KokoroFallback { NOT_DOWNLOADED, UNSUPPORTED, FAILED }
  * The server voice is the main voice: it starts in about a second.
  * Kokoro (on-device neural voice) and then Android TextToSpeech are the fallbacks when the
  * server cannot answer or is not reachable.
+ *
+ * Every request reports exactly one end, so the caller always moves on to the next sentence.
+ * If the server voice gives no sound, the device speaks at once: Kokoro is skipped after a
+ * short wait, and Android TextToSpeech is the last voice.
  */
 class TtsManager(context: Context) {
     private val appContext = context.applicationContext
@@ -23,19 +28,68 @@ class TtsManager(context: Context) {
     private val kokoro = KokoroTts(appContext)
     private val server = ServerTts()
 
+    /** The sentence the Android voice is speaking now. */
+    private var currentRequest: Request? = null
+
     // Android TextToSpeech state (fallback voice).
     private var tts: TextToSpeech? = null
     private var ready = false
     private var failed = false
-    private var currentDone: (() -> Unit)? = null
-    private var currentUnavailable: (() -> Unit)? = null
     private var pending: (() -> Unit)? = null
     private var onReadyCallback: (() -> Unit)? = null
+
+    /**
+     * One spoken sentence. It reports one end, and only the first report counts.
+     * [timer] stops a request that never starts.
+     */
+    private inner class Request(
+        private val onDone: () -> Unit,
+        private val onUnavailable: () -> Unit
+    ) {
+        private val settled = AtomicBoolean(false)
+        private var timer: Runnable? = null
+        private var began = false
+
+        /** Sound has started: the request no longer needs its start timer. */
+        fun started() {
+            began = true
+            stopTimer()
+        }
+
+        fun done() {
+            if (!settled.compareAndSet(false, true)) return
+            stopTimer()
+            mainHandler.post { onDone() }
+        }
+
+        fun unavailable() {
+            if (!settled.compareAndSet(false, true)) return
+            stopTimer()
+            mainHandler.post { onUnavailable() }
+        }
+
+        fun waitFor(ms: Long, action: () -> Unit) {
+            stopTimer()
+            if (began || settled.get()) return
+            val runnable = Runnable {
+                timer = null
+                if (!settled.get()) action()
+            }
+            timer = runnable
+            mainHandler.postDelayed(runnable, ms)
+        }
+
+        fun stopTimer() {
+            timer?.let { mainHandler.removeCallbacks(it) }
+            timer = null
+        }
+    }
 
     fun init(onReady: (() -> Unit)? = null) {
         onReadyCallback = onReady
         if (tts != null) {
             if (ready) onReady?.invoke()
+            // The engine is still starting: the answer of this init call finishes the wait.
             kokoro.prewarm()
             return
         }
@@ -108,23 +162,29 @@ class TtsManager(context: Context) {
             return
         }
         kokoro.stop()
+        stopAndroid()
+        val request = Request(onDone, onUnavailable)
         val started = server.speak(
             text = text,
             speaker = ServerVoices.speaker(accent, gender),
             rate = rate,
-            onDone = onDone,
+            onStarted = { request.started() },
+            onDone = { request.done() },
             onFailed = {
-                speakOnDevice(text, accent, gender, rate, onDone, onUnavailable, onFallback)
+                request.stopTimer()
+                speakOnDevice(text, accent, gender, rate, request, onFallback)
             }
         )
-        if (started) {
-            stopAndroid()
-            currentDone = null
-            currentUnavailable = null
-            pending = null
+        if (!started) {
+            speakOnDevice(text, accent, gender, rate, request, onFallback)
             return
         }
-        speakOnDevice(text, accent, gender, rate, onDone, onUnavailable, onFallback)
+        // The server voice has a short time to make a sound. After that the device speaks,
+        // so a sentence never goes unspoken.
+        request.waitFor(SERVER_START_MS) {
+            server.stop()
+            speakOnDevice(text, accent, gender, rate, request, onFallback)
+        }
     }
 
     /** Kokoro first, Android TTS last. Used when the server voice is not available. */
@@ -133,37 +193,33 @@ class TtsManager(context: Context) {
         accent: Accent,
         gender: VoiceGender,
         rate: Float,
-        onDone: () -> Unit,
-        onUnavailable: () -> Unit,
+        request: Request,
         onFallback: ((KokoroFallback) -> Unit)?
     ) {
         if (text.isBlank()) {
-            onDone()
+            request.done()
             return
         }
         if (!KokoroModel.isDeviceSupported()) {
             onFallback?.invoke(KokoroFallback.UNSUPPORTED)
-            speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+            speakAndroid(text, accent, gender, rate, request)
             return
         }
         if (!KokoroModel.isInstalled(appContext)) {
             onFallback?.invoke(KokoroFallback.NOT_DOWNLOADED)
-            speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+            speakAndroid(text, accent, gender, rate, request)
             return
         }
-        // Kokoro is the primary voice.
-        stopAndroid()
-        currentDone = null
-        currentUnavailable = null
-        pending = null
+        // Kokoro is the primary device voice.
         kokoro.speak(
             text = text,
             voiceId = KokoroVoices.pick(accent, gender).id,
             rate = rate,
-            onDone = onDone,
+            onDone = { request.done() },
             onFallback = {
+                request.stopTimer()
                 onFallback?.invoke(KokoroFallback.FAILED)
-                speakAndroid(text, accent, gender, rate, onDone, onUnavailable)
+                speakAndroid(text, accent, gender, rate, request)
             }
         )
     }
@@ -173,33 +229,35 @@ class TtsManager(context: Context) {
         accent: Accent,
         gender: VoiceGender,
         rate: Float,
-        onDone: () -> Unit,
-        onUnavailable: () -> Unit
+        request: Request
     ) {
         if (text.isBlank()) {
-            onDone()
+            request.done()
             return
         }
         val engine = tts
         if (engine == null || (!ready && !failed)) {
-            // TTS is still starting. Speak as soon as it is ready.
-            pending = { speakAndroid(text, accent, gender, rate, onDone, onUnavailable) }
-            if (engine == null) init()
+            // TTS is still starting. Speak as soon as it is ready, and never wait forever.
+            pending = { speakAndroid(text, accent, gender, rate, request) }
+            init()
+            request.waitFor(TTS_READY_MS) {
+                pending = null
+                request.unavailable()
+            }
             return
         }
         if (!ready) {
-            onUnavailable()
+            request.unavailable()
             return
         }
-        currentDone = onDone
-        currentUnavailable = onUnavailable
+        currentRequest = request
         try {
             val locale = Locale.forLanguageTag(accent.localeTag)
             val langResult = engine.setLanguage(locale)
             if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                 val fallback = engine.setLanguage(Locale.US)
                 if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    failCurrent()
+                    finishCurrent(failed = true)
                     return
                 }
             }
@@ -210,9 +268,9 @@ class TtsManager(context: Context) {
             engine.setSpeechRate(rate.coerceIn(0.5f, 1.5f))
             engine.setPitch(1.0f)
             val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
-            if (result != TextToSpeech.SUCCESS) failCurrent()
+            if (result != TextToSpeech.SUCCESS) finishCurrent(failed = true)
         } catch (e: Exception) {
-            failCurrent()
+            finishCurrent(failed = true)
         }
     }
 
@@ -237,8 +295,8 @@ class TtsManager(context: Context) {
     }
 
     private fun stopAndroid() {
-        currentDone = null
-        currentUnavailable = null
+        currentRequest?.stopTimer()
+        currentRequest = null
         pending = null
         try {
             tts?.stop()
@@ -246,21 +304,18 @@ class TtsManager(context: Context) {
         }
     }
 
-    private fun finishCurrent() {
-        val done = currentDone
-        currentDone = null
-        currentUnavailable = null
-        done?.invoke()
-    }
-
-    private fun failCurrent() {
-        val unavailable = currentUnavailable
-        currentDone = null
-        currentUnavailable = null
-        unavailable?.invoke()
+    private fun finishCurrent(failed: Boolean = false) {
+        val request = currentRequest
+        currentRequest = null
+        if (request == null) return
+        if (failed) request.unavailable() else request.done()
     }
 
     private companion object {
         const val UTTERANCE_ID = "speakly_utterance"
+        /** The server voice must make a sound within this time, or the device speaks. */
+        const val SERVER_START_MS = 9_000L
+        /** The Android voice must become ready within this time. */
+        const val TTS_READY_MS = 6_000L
     }
 }
