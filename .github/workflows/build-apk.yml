@@ -160,7 +160,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
             TITLE="Speakly ${GITHUB_REF_NAME}"
           fi
-          NOTES="Speakly v${APP_VERSION_NAME}: the chat answers every time again. The server now sends the answer text alone, a busy model gets a second try, and the app asks again in a second way before it shows an error. Errors now say what happened. Android 9+"
+          NOTES="Speakly v${APP_VERSION_NAME}: the voice now speaks every sentence of the reply, and it keeps speaking to the end. When the server voice cannot speak, the phone voice speaks at once, so a reply is never left as text only. Android 9+"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/speakly.apk dist/version.json --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest

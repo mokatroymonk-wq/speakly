@@ -28,9 +28,10 @@ android {
         // MediaPipe Tasks Audio 1.5.0 (Kokoro TTS) declares minSdk 28 (Android 9+).
         minSdk = 28
         targetSdk = 35
-        // Speakly v0.10: the answer streams, so the reply and its voice start at once.
-        versionCode = 10
-        versionName = "0.10"
+        // Speakly v0.11: the voice plays every sentence of the reply, with a guaranteed
+        // device voice when the server voice cannot speak.
+        versionCode = 11
+        versionName = "0.11"
 
         ndk {
             // Kokoro runs on arm64-v8a. armeabi-v7a is kept so 32-bit phones can still install

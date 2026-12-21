@@ -1,6 +1,8 @@
 package com.speakly.app.ui.chat
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +31,7 @@ import com.speakly.app.domain.LiveWords
 import com.speakly.app.domain.MistakeTags
 import com.speakly.app.domain.SpeechConfidence
 import com.speakly.app.speech.KokoroFallback
+import com.speakly.app.speech.SpeechQueue
 import com.speakly.app.speech.SpeechRecognizerManager
 import com.speakly.app.speech.TtsManager
 import com.speakly.app.service.SessionService
@@ -78,6 +81,8 @@ data class ChatUiState(
 )
 
 private const val SPEECH_PIECE_CHARS = 180
+// A sentence that reports nothing back gets this long, then the next one plays anyway.
+private const val SPEECH_STALL_MS = 45_000L
 
 class ChatViewModel(application: Application) : ViewModel() {
 
@@ -108,8 +113,9 @@ class ChatViewModel(application: Application) : ViewModel() {
     private var liveReplyText = ""
     private var liveMessageId = 0L
     private var speechBuffer = ""
-    private val speechQueue = ArrayDeque<String>()
-    private var speechRunning = false
+    private val speech = SpeechQueue()
+    private val speechHandler = Handler(Looper.getMainLooper())
+    private var speechWatchdog: Runnable? = null
     private var speechStartedForReply = false
     // A newer question makes the answer of an older one useless.
     private var replyGeneration = 0
@@ -696,29 +702,38 @@ class ChatViewModel(application: Application) : ViewModel() {
         val clean = text.trim()
         if (clean.isEmpty()) return
         speechStartedForReply = true
-        for (piece in StreamingReply.parts(clean, SPEECH_PIECE_CHARS)) {
-            speechQueue.addLast(piece)
-        }
-        if (!speechRunning) playNextSpeech()
+        speech.addAll(StreamingReply.parts(clean, SPEECH_PIECE_CHARS))
+        if (!speech.isRunning) playNextSpeech()
     }
 
     private fun playNextSpeech() {
-        val next = speechQueue.removeFirstOrNull()
-        if (next == null) {
-            speechRunning = false
+        cancelSpeechWatchdog()
+        val piece = speech.take()
+        if (piece == null) {
             _state.update {
                 if (it.phase == ChatPhase.SPEAKING) it.copy(phase = ChatPhase.IDLE) else it
             }
             return
         }
-        speechRunning = true
         _state.update { it.copy(phase = ChatPhase.SPEAKING) }
+        val token = piece.token
+        // A report from an older sentence is ignored. If this sentence never reports
+        // back, the next one plays anyway, so the reply is never left silent.
+        val watchdog = Runnable {
+            if (speech.isCurrent(token)) {
+                speechWatchdog = null
+                tts.stop()
+                playNextSpeech()
+            }
+        }
+        speechWatchdog = watchdog
+        speechHandler.postDelayed(watchdog, SPEECH_STALL_MS)
         tts.speak(
-            text = next,
+            text = piece.text,
             accent = settings.accent,
             gender = settings.voiceGender,
             rate = settings.speechRate,
-            onDone = { playNextSpeech() },
+            onDone = { advanceSpeech(token) },
             onUnavailable = {
                 // The voice failed for this piece only. The rest of the reply still plays,
                 // and the learner is told once.
@@ -726,7 +741,7 @@ class ChatViewModel(application: Application) : ViewModel() {
                     speechNoticeShown = true
                     _state.update { it.copy(notice = ErrorMessages.TTS_UNAVAILABLE) }
                 }
-                playNextSpeech()
+                advanceSpeech(token)
             },
             onFallback = { reason ->
                 if (!kokoroNoticeShown) {
@@ -742,9 +757,19 @@ class ChatViewModel(application: Application) : ViewModel() {
         )
     }
 
+    private fun advanceSpeech(token: Int) {
+        if (!speech.isCurrent(token)) return
+        playNextSpeech()
+    }
+
+    private fun cancelSpeechWatchdog() {
+        speechWatchdog?.let { speechHandler.removeCallbacks(it) }
+        speechWatchdog = null
+    }
+
     private fun stopSpeech() {
-        speechQueue.clear()
-        speechRunning = false
+        cancelSpeechWatchdog()
+        speech.clear()
         speechBuffer = ""
         speechNoticeShown = false
         tts.stop()
