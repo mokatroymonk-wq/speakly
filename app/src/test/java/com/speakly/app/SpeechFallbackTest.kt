@@ -20,7 +20,8 @@ class SpeechFallbackTest {
         val first = "request-1"
         val second = "request-2"
         assertNull(slot.take(first))
-        assertNull(slot.take(second))
+        // The second request replaces the first one.
+        assertEquals(first, slot.take(second))
         // The old request finishes late.
         assertFalse(slot.release(first))
         assertEquals(second, slot.peek())
