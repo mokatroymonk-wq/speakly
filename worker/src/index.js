@@ -61,13 +61,17 @@ const AURA1_SPEAKERS = {
 const VOICE_SAMPLE_RATE = 24000;
 const MAX_TTS_CHARS = 1200;
 
-// Simple limit per IP: 60 requests a minute. Normal use stays far below it.
+// Simple limit per IP: 60 chat requests a minute. Normal use stays far below it.
 const LIMIT_PER_MINUTE = 60;
+// The voice sends one request per sentence, so it needs a higher allowance. Otherwise a
+// long reply on a shared mobile network (one IP for many phones) runs out of requests and
+// the voice goes quiet in the middle of the answer.
+const LIMIT_TTS_PER_MINUTE = 300;
 const WINDOW_MS = 60 * 1000;
 const MAX_BODY_BYTES = 300 * 1024;
 const buckets = new Map();
 
-function allowRequest(ip) {
+function allowRequest(ip, limit = LIMIT_PER_MINUTE) {
   const now = Date.now();
   if (buckets.size > 5000) buckets.clear();
   const current = buckets.get(ip);
@@ -75,7 +79,7 @@ function allowRequest(ip) {
     buckets.set(ip, { count: 1, reset: now + WINDOW_MS });
     return true;
   }
-  if (current.count >= LIMIT_PER_MINUTE) return false;
+  if (current.count >= limit) return false;
   current.count += 1;
   return true;
 }
@@ -251,8 +255,27 @@ async function openGeminiStream(model, body, key, deadline) {
   return { status: 200, texts, reader, pending, decoder };
 }
 
-/** Wraps an open model stream in a plain text answer, piece by piece. */
-function streamResponse(opened, model, attempts) {
+/** Reads the next piece of a stream, but never waits past [deadline] (0 means no limit). */
+function readWithDeadline(reader, deadline) {
+  if (!deadline) return reader.read();
+  const left = deadline - Date.now();
+  if (left <= 0) return Promise.resolve({ done: true, timedOut: true });
+  let timer;
+  return Promise.race([
+    reader.read(),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ done: true, timedOut: true }), left);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Wraps an open model stream in a plain text answer, piece by piece.
+ * The whole answer is limited to [deadline] (a time in ms), so a model that keeps writing
+ * or a link that stays open never holds the request past its time. The app then gets the
+ * text it has and asks nothing more.
+ */
+function streamResponse(opened, model, attempts, deadline = 0) {
   const encoder = new TextEncoder();
   const state = {
     reader: opened.reader,
@@ -260,6 +283,16 @@ function streamResponse(opened, model, attempts) {
     pending: opened.pending,
     first: opened.texts,
     finished: opened.reader === null,
+    deadline,
+  };
+  const pastDeadline = () => state.deadline > 0 && Date.now() >= state.deadline;
+  const stopReading = () => {
+    state.finished = true;
+    try {
+      state.reader?.cancel();
+    } catch {
+      // The stream is already gone.
+    }
   };
   const stream = new ReadableStream({
     async pull(controller) {
@@ -268,15 +301,17 @@ function streamResponse(opened, model, attempts) {
         state.first = [];
         return;
       }
-      while (!state.finished) {
+      if (pastDeadline()) stopReading();
+      while (!state.finished && !pastDeadline()) {
         let chunk;
         try {
-          chunk = await state.reader.read();
+          chunk = await readWithDeadline(state.reader, state.deadline);
         } catch {
           state.finished = true;
           break;
         }
         if (chunk.done) {
+          if (chunk.timedOut) stopReading();
           state.finished = true;
           break;
         }
@@ -289,6 +324,7 @@ function streamResponse(opened, model, attempts) {
           return;
         }
       }
+      if (pastDeadline()) stopReading();
       controller.close();
     },
     cancel() {
@@ -334,7 +370,9 @@ async function streamAnswer(rawBody, key, deadline) {
       opened = await openGeminiStream(model, prepareBody(rawBody, false), key, deadline);
     }
     record(model, opened.status);
-    if (started(opened)) return { streamed: streamResponse(opened, model, attempts), attempts };
+    if (started(opened)) {
+      return { streamed: streamResponse(opened, model, attempts, deadline), attempts };
+    }
     if (opened.status === 200) {
       // The model ended without any text.
       lastStatus = 502;
@@ -355,7 +393,9 @@ async function streamAnswer(rawBody, key, deadline) {
       deadline,
     );
     record(model, opened.status);
-    if (started(opened)) return { streamed: streamResponse(opened, model, attempts), attempts };
+    if (started(opened)) {
+      return { streamed: streamResponse(opened, model, attempts, deadline), attempts };
+    }
     lastStatus = opened.status === 200 ? 502 : opened.status;
     lastText = opened.text || lastText;
   }
@@ -498,7 +538,11 @@ export default {
     }
 
     const ip = request.headers.get("cf-connecting-ip") || url.hostname;
-    if (!allowRequest(ip)) {
+    const isTts = url.pathname === "/v1/tts";
+    const allowed = isTts
+      ? allowRequest(`${ip}|voice`, LIMIT_TTS_PER_MINUTE)
+      : allowRequest(ip);
+    if (!allowed) {
       return jsonResponse(
         geminiError("RESOURCE_EXHAUSTED", "Too many requests. Try again in a minute."),
         429,

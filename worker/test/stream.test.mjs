@@ -63,6 +63,27 @@ test("a refused model keeps its status", async () => {
   assert.equal(opened.status, 429);
 });
 
+test("a stream that never ends is closed at the total limit", async () => {
+  const chunks = [encoder.encode(dataLine("first"))];
+  const reader = {
+    read: () =>
+      chunks.length
+        ? Promise.resolve({ done: false, value: chunks.shift() })
+        : new Promise(() => {}),
+    cancel() {},
+  };
+  const response = streamResponse(
+    { texts: [], reader, pending: "", decoder: new TextDecoder() },
+    "gemini-test",
+    ["gemini-test:200"],
+    Date.now() + 150,
+  );
+  const started = Date.now();
+  assert.equal(await response.text(), "first");
+  const waited = Date.now() - started;
+  assert.ok(waited < 3000, `waited ${waited} ms`);
+});
+
 test("a silent model is dropped after the first-text limit", async () => {
   globalThis.fetch = (url, options) =>
     new Promise((resolve, reject) => {
